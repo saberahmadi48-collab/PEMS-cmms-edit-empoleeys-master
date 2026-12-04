@@ -1,0 +1,172 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using LateApexEarlySpeed.Json.Schema;
+using LateApexEarlySpeed.Json.Schema.Common;
+using PEMS.UI.Abstractions;
+using PEMS.UI.Rendering;
+
+namespace PEMS.UI.Manifest;
+
+/// <summary>One field error in the shape of the API error contract (ADR-0009): JSON Pointer, constraint code, message key, parameters.</summary>
+public sealed record OptionsError(string Pointer, string Code, string MessageKey, string Message);
+
+public sealed record OptionsValidationResult(bool IsValid, IReadOnlyList<OptionsError> Errors)
+{
+    public static OptionsValidationResult Ok { get; } = new(true, []);
+}
+
+/// <summary>
+/// The manifests of every registered component, plus validation of stored options JSON against them and conversion of valid options to
+/// component parameters. The page host and the designers go through this class; components never see raw JSON.
+/// </summary>
+public sealed class ComponentManifestCatalog(IPemsComponentRegistry registry)
+{
+    private readonly ConcurrentDictionary<string, (ComponentManifest Manifest, JsonValidator Validator, Type Component)> _cache = new(StringComparer.OrdinalIgnoreCase);
+
+    public IReadOnlyList<ComponentManifest> All() => registry.Keys.OrderBy(k => k, StringComparer.Ordinal).Select(Get).ToList();
+
+    public ComponentManifest Get(string key) => Entry(key).Manifest;
+
+    private (ComponentManifest Manifest, JsonValidator Validator, Type Component) Entry(string key) => _cache.GetOrAdd(key, k =>
+    {
+        var type = registry.Resolve(k);
+        var manifest = ComponentManifestGenerator.Generate(k, type);
+        return (manifest, new JsonValidator(manifest.Options.ToJsonString()), type);
+    });
+
+    /// <summary>The schema of a component without the required properties a binding of the page supplies at render time (SCRUM-835/836: the steps of a stepper, the rows and columns of a matrix).</summary>
+    private JsonValidator Relaxed(string key, ComponentManifest manifest, IReadOnlyCollection<string> supplied)
+    {
+        var copy = JsonNode.Parse(manifest.Options.ToJsonString())!.AsObject();
+        if (copy["required"] is JsonArray req)
+            copy["required"] = new JsonArray(req.Where(r => r is not null && !supplied.Contains((string?)r ?? "")).Select(r => (JsonNode?)JsonValue.Create((string?)r)).ToArray());
+        return new JsonValidator(copy.ToJsonString());
+    }
+
+    public OptionsValidationResult Validate(string key, string optionsJson, IReadOnlyCollection<string>? suppliedByBindings = null)
+    {
+        JsonNode? instance;
+        try { instance = JsonNode.Parse(optionsJson); }
+        catch (JsonException ex) { return new OptionsValidationResult(false, [new OptionsError("", "malformed", "validation.malformed", ex.Message)]); }
+        if (instance is null) return new OptionsValidationResult(false, [new OptionsError("", "type", "validation.type", "The options must be a JSON object.")]);
+
+        var (manifest, validator, _) = Entry(key);
+        // SCRUM-934, Typed Baseline: every component takes a variant and a size (SCRUM-1024: variant, before named type); one whose options do not declare them gets them checked here and stamped by the page engine
+        var errors = new List<OptionsError>();
+        if (instance is JsonObject withLook)
+        {
+            ComponentLook.ReadLegacy(withLook, Declares(manifest, ComponentLook.LegacyVariant));   // SCRUM-1024: a definition written before the rename keeps its look
+            // SCRUM-936: one name check for every component, also those that declare the option as their own look (data grid, stepper); null means none.
+            // A declared option with its own fixed values (a size enum) is left to the component's schema.
+            foreach (var option in ComponentLook.Options)
+                if (withLook[option] is not null && (!Declares(manifest, option) || IsFreeText(manifest, option)) && !ComponentLook.IsValid(ComponentLook.Of(withLook, option)))
+                    errors.Add(new OptionsError("/" + option, "pattern", "validation.pattern", ComponentLook.NameRule));
+            optionsJson = WithoutLook(manifest, withLook);
+        }
+        if (suppliedByBindings is { Count: > 0 }) validator = Relaxed(key, manifest, suppliedByBindings);
+        var result = validator.Validate(optionsJson, new JsonSchemaOptions { OutputFormat = OutputFormat.List, GenerateErrorMessages = true });
+        if (result.IsValid) return errors.Count == 0 ? OptionsValidationResult.Ok : new OptionsValidationResult(false, errors);
+
+        foreach (var e in result.ValidationErrors)
+        {
+            var pointer = e.InstanceLocation.ToString();
+            var keyword = e.Keyword ?? "";
+            if (keyword == "required" && TryMissing(manifest.Options, e, instance, pointer, out var missing))
+            {
+                foreach (var name in missing) errors.Add(Make(pointer + "/" + name, "required", e.ErrorMessage));
+                continue;
+            }
+            errors.Add(Make(pointer, keyword.Length == 0 && (e.ErrorMessage ?? "").StartsWith("Boolean false", StringComparison.Ordinal) ? "unknown-property" : Code(keyword), e.ErrorMessage));
+        }
+        return new OptionsValidationResult(false, errors.DistinctBy(x => (x.Pointer, x.Code)).ToList());
+    }
+
+    /// <summary>Validates, then turns the options JSON into the parameter dictionary the component renderer takes.</summary>
+    public IDictionary<string, object?> ToParameters(string key, string optionsJson)
+    {
+        var check = Validate(key, optionsJson);
+        if (!check.IsValid) throw new ArgumentException("The options are not valid for '" + key + "': " + string.Join("; ", check.Errors.Select(e => e.Pointer + " " + e.Code)), nameof(optionsJson));
+        var (manifest, _, type) = Entry(key);
+        if (JsonNode.Parse(optionsJson) is JsonObject withLook)
+        {
+            ComponentLook.ReadLegacy(withLook, Declares(manifest, ComponentLook.LegacyVariant));   // SCRUM-1024: a legacy type is the variant
+            optionsJson = WithoutLook(manifest, withLook);   // SCRUM-934: an undeclared variant or size is stamped by the page engine, not a parameter
+        }
+        var result = new Dictionary<string, object?>();
+        var parameters = ComponentManifestGenerator.ParametersOf(type);
+        if (manifest.OptionsParameter is { } name)
+        {
+            var p = parameters.First(x => x.Name == name);
+            result[name] = JsonSerializer.Deserialize(optionsJson, p.PropertyType, PemsJson.Options);
+            return result;
+        }
+        var obj = JsonNode.Parse(optionsJson)!.AsObject();
+        foreach (var p in parameters)
+            if (obj.TryGetPropertyValue(ComponentManifestGenerator.CamelCase(p.Name), out var v) && v is not null)
+                result[p.Name] = JsonSerializer.Deserialize(v.ToJsonString(), p.PropertyType, PemsJson.Options);
+        return result;
+    }
+
+    /// <summary>Whether the component's own options declare the option (<c>variant</c> or <c>size</c>: it then maps it itself, its variant table; <c>type</c>: its own meaning, such as a button's HTML type).</summary>
+    public static bool Declares(ComponentManifest manifest, string option) => manifest.Options["properties"] is JsonObject properties && properties.ContainsKey(option);
+
+    /// <summary>Whether a declared look option is free text (no enum): its value then takes the look-name check.</summary>
+    private static bool IsFreeText(ComponentManifest manifest, string option) =>
+        manifest.Options["properties"] is JsonObject properties && properties[option] is JsonObject schema && schema["enum"] is null && option == ComponentLook.Variant;
+
+    private static string WithoutLook(ComponentManifest manifest, JsonObject options)
+    {
+        var undeclared = ComponentLook.Options.Where(o => options.ContainsKey(o) && !Declares(manifest, o)).ToList();
+        if (undeclared.Count == 0) return options.ToJsonString();
+        var copy = (JsonObject)options.DeepClone();
+        foreach (var o in undeclared) copy.Remove(o);
+        return copy.ToJsonString();
+    }
+
+    private static OptionsError Make(string pointer, string code, string? detail) => new(pointer, code, "validation." + code, detail ?? "");
+
+    private static string Code(string keyword) => keyword switch
+    {
+        "additionalProperties" or "unevaluatedProperties" => "unknown-property",
+        "minimum" or "exclusiveMinimum" => "min",
+        "maximum" or "exclusiveMaximum" => "max",
+        "minLength" => "min-length",
+        "maxLength" => "max-length",
+        "minItems" => "min-items",
+        "maxItems" => "max-items",
+        "oneOf" or "anyOf" => "shape",
+        "" => "invalid",
+        _ => keyword
+    };
+
+    /// <summary>For a failed "required" keyword, finds which property names are absent so each missing field gets its own pointer.</summary>
+    private static bool TryMissing(JsonNode schema, ValidationError error, JsonNode instance, string instancePointer, out List<string> missing)
+    {
+        missing = [];
+        try
+        {
+            var target = Navigate(instance, instancePointer);
+            var node = Navigate(schema, error.RelativeKeywordLocation?.ToString() ?? "");
+            if (target is JsonObject obj && node is JsonArray names)
+            {
+                foreach (var n in names) { var s = n?.GetValue<string>(); if (s is not null && !obj.ContainsKey(s)) missing.Add(s); }
+                return missing.Count > 0;
+            }
+        }
+        catch { /* fall back to the object pointer */ }
+        return false;
+    }
+
+    private static JsonNode? Navigate(JsonNode root, string pointer)
+    {
+        var node = root;
+        foreach (var raw in pointer.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var part = raw.Replace("~1", "/").Replace("~0", "~");
+            node = node switch { JsonObject o => o[part], JsonArray a => a[int.Parse(part)], _ => null };
+            if (node is null) return null;
+        }
+        return node;
+    }
+}

@@ -1,0 +1,25 @@
+{
+  "kind": "data-source",
+  "key": "irn-vendors",
+  "appKey": "core",
+  "version": 2,
+  "title": {
+    "en": "Vendors",
+    "fa": "فروشندگان"
+  },
+  "description": {
+    "en": "Vendors",
+    "fa": "فروشندگان"
+  },
+  "payload": {
+    "kind": "provider",
+    "provider": "entity-options",
+    "permission": "IRN.Create",
+    "parameters": {
+      "entity": "Vendor",
+      "value": "VendorId",
+      "label": "Name",
+      "active": "IsActive"
+    }
+  }
+}

@@ -1,0 +1,168 @@
+@namespace PEMS.UI.Components
+@attribute [PEMS.UI.Rendering.PemsComponent("content-blocks", Category = "content", Icon = "bi-card-text")]
+@inject IPemsLocale Locale
+@inject IServiceProvider Services
+@* SCRUM-666..757: static text pages as a definition. Each block is escaped text (heading, text, alert, list, code, link, divider); no markup comes from a definition. Link targets are paths of this site only. *@
+@if (Options.Blocks.Count == 0)
+{
+    <p class="pems-state pems-state--empty" role="status" id="@Options.Id">@Locale.Text(Options.Empty)</p>
+}
+else
+{
+    <div class="@Join("pems-content-blocks", Options.Css, Options.PageClass)" id="@Options.Id" data-pems-variant="@PEMS.UI.Rendering.ComponentLook.Named(Options.Variant)" @attributes="Options.Attributes">
+        @foreach (var (block, bi) in Indexed())
+        {
+            @switch (block.Type)
+            {
+                case "heading":
+                    <text>@HeadingTag(block)</text>
+                    break;
+                case "text":
+                    <p class="@Join("mb-3", block.Css)">@Locale.Text(block.Text)</p>
+                    break;
+                case "alert":
+                    <div class="@Join("alert", "alert-" + Tone(block.Tone), "mb-3", block.Css)" role="@(block.Tone is "danger" or "warning" ? "alert" : "status")">
+                        @if (block.Title is not null)
+                        {
+                            <strong>@Locale.Text(block.Title)</strong>
+                            <span> </span>
+                        }
+                        @Locale.Text(block.Text)
+                    </div>
+                    break;
+                case "list":
+                    @if (block.Ordered)
+                    {
+                        <ol class="@Join("mb-3", block.Css)">@foreach (var item in block.Items) { <li>@Locale.Text(item)</li> }</ol>
+                    }
+                    else
+                    {
+                        <ul class="@Join("mb-3", block.Css)">@foreach (var item in block.Items) { <li>@Locale.Text(item)</li> }</ul>
+                    }
+                    break;
+                case "code":
+                    <pre class="@Join("pems-content-blocks__code", "mb-3", block.Css)"><code>@Locale.Text(block.Text)</code></pre>
+                    break;
+                case "link" when IsTabRun(bi) && Options.Variant == "buttons":
+                    @if (IsRunStart(bi))
+                    {
+                        @* Typed Baseline: the run as a row of buttons; the one of this page is primary (the baseline report switch), the first one when none is this page (quick actions) *@
+                        <div class="@Join("d-flex", "flex-wrap", "gap-2", "mb-3", "pems-content-blocks__buttons")" role="group" aria-label="@Locale.Text(Options.Blocks[bi].Text)">
+                            @foreach (var (run, primary) in ButtonRun(bi))
+                            {
+                                <a class="@Join("btn", "btn-sm", primary ? "btn-primary" : "btn-outline-secondary", run.Tab.Css)" href="@run.Href" aria-current="@(run.Active ? "page" : null)">@Locale.Text(run.Tab.Text)</a>
+                            }
+                        </div>
+                    }
+                    break;
+                case "link" when IsTabRun(bi):
+                    @if (IsRunStart(bi))
+                    {
+                        <nav class="nav nav-tabs mb-3 pems-content-blocks__tabs" aria-label="@Locale.Text(Options.Blocks[bi].Text)">
+                            @foreach (var (tab, tabHref, active) in TabsFrom(bi))
+                            {
+                                <a class="@Join("nav-link", active ? "active" : null, tab.Css)" href="@tabHref" aria-current="@(active ? "page" : null)">@Locale.Text(tab.Text)</a>
+                            }
+                        </nav>
+                    }
+                    break;
+                case "link":
+                    @if (SafeHref(block.Href) is { } href)
+                    {
+                        <p class="mb-3"><a class="@Join("link-primary", block.Css)" href="@href">@Locale.Text(block.Text)</a></p>
+                    }
+                    break;
+                case "command" when block.Command is "print" or "back":
+                    <p class="mb-3"><button type="button" class="@Join("btn btn-outline-secondary btn-sm d-print-none", block.Css)" data-pems-click="@block.Command">@Locale.Text(block.Text)</button></p>
+                    break;
+                case "cards":
+                    <div class="@Join("row", "g-3", "mb-3", block.Css)">
+                        @foreach (var card in block.Cards)
+                        {
+                            <div class="@ColumnClass(block.Columns)">
+                                <div class="border rounded p-3 h-100">
+                                    @if (SafeIcon(card.Icon) is { } icon)
+                                    {
+                                        <i class="@Join("bi", icon, "fs-4", "text-muted")" aria-hidden="true"></i>
+                                    }
+                                    <h6 class="mt-2 mb-1">@Locale.Text(card.Title)</h6>
+                                    @if (card.Text is not null)
+                                    {
+                                        <p class="text-muted small">@Locale.Text(card.Text)</p>
+                                    }
+                                    <div class="d-flex gap-2 flex-wrap">
+                                        @foreach (var link in card.Links)
+                                        {
+                                            @if (SafeTab(link.Tab) is { } tabKey)
+                                            {
+                                                @* R2 of the Typed Baseline: "View all" selects a tab of this page (the page-wide data-goto-tab handler) *@
+                                                <a class="btn btn-sm btn-outline-primary" href="@(SafeHref(link.Href) ?? "#")" data-goto-tab="@tabKey">@Locale.Text(link.Label)</a>
+                                            }
+                                            else if (SafeHref(link.Href) is { } cardHref)
+                                            {
+                                                <a class="btn btn-sm btn-outline-primary" href="@cardHref">@Locale.Text(link.Label)</a>
+                                            }
+                                        }
+                                    </div>
+                                </div>
+                            </div>
+                        }
+                    </div>
+                    break;
+                case "divider":
+                    <hr class="@Join("my-3", block.Css)" />
+                    break;
+            }
+        }
+    </div>
+}
+@code {
+    // Typed Baseline: the link of this page is the primary button, the first one when none is this page
+    private List<((ContentBlock Tab, string Href, bool Active) Run, bool Primary)> ButtonRun(int i)
+    {
+        var run = TabsFrom(i).ToList();
+        var primaryAt = Math.Max(0, run.FindIndex(t => t.Active));
+        return run.Select((t, n) => (t, n == primaryAt)).ToList();
+    }
+    [Parameter, EditorRequired] public ContentBlocksOptions Options { get; set; } = default!;
+
+    private string CurrentPath => ((Services.GetService(typeof(Microsoft.AspNetCore.Http.IHttpContextAccessor)) as Microsoft.AspNetCore.Http.IHttpContextAccessor)?.HttpContext?.Request.Path.Value ?? "").TrimEnd('/');
+
+    /// <summary>Two or more link blocks in a row are one navigation: drawn as tabs, the one that is this page marked (the old module sub-navigation).</summary>
+    private bool IsLink(int i) => i >= 0 && i < Options.Blocks.Count && Options.Blocks[i].Type == "link";
+    private bool IsTabRun(int i) => IsLink(i) && (IsLink(i - 1) || IsLink(i + 1));
+    private bool IsRunStart(int i) => IsTabRun(i) && !IsLink(i - 1);
+    private IEnumerable<ContentBlock> RunFrom(int i) { for (var j = i; IsLink(j); j++) yield return Options.Blocks[j]; }
+    private IEnumerable<(ContentBlock Block, int Index)> Indexed() => Options.Blocks.Select((x, i) => (x, i));
+    /// <summary>The links of a run as tabs: the block, its safe path and whether it is the current page; a link without a safe path is left out.</summary>
+    private IEnumerable<(ContentBlock Tab, string Href, bool Active)> TabsFrom(int i)
+        => RunFrom(i).Select(t => (Tab: t, Href: SafeHref(t.Href))).Where(t => t.Href is not null)
+            .Select(t => (t.Tab, t.Href!, string.Equals(t.Href!.Split('?')[0].TrimEnd('/'), CurrentPath, StringComparison.OrdinalIgnoreCase)));
+
+    private static string Join(params string?[] parts) => string.Join(" ", parts.Where(p => !string.IsNullOrWhiteSpace(p)).Select(p => p!.Trim()));
+
+    private static string Tone(string? tone) => tone is "success" or "warning" or "danger" ? tone : "info";
+
+    /// <summary>A link goes to a path of this site only: it starts with one "/" and has no scheme, no second "/" and no backslash.</summary>
+    internal static string? SafeHref(string? href)
+        => !string.IsNullOrWhiteSpace(href) && href.StartsWith('/') && !href.StartsWith("//", StringComparison.Ordinal) && !href.Contains('\\') ? href : null;
+
+    /// <summary>A tab key only (letters, digits, "-" and "_"): it goes into a selector of the page script.</summary>
+    internal static string? SafeTab(string? tab)
+        => !string.IsNullOrWhiteSpace(tab) && System.Text.RegularExpressions.Regex.IsMatch(tab, "^[A-Za-z0-9_-]{1,60}$") ? tab : null;
+
+    /// <summary>A Bootstrap icon name only (bi-...): anything else draws no icon.</summary>
+    internal static string? SafeIcon(string? icon)
+        => !string.IsNullOrWhiteSpace(icon) && System.Text.RegularExpressions.Regex.IsMatch(icon, "^bi-[a-z0-9-]{1,40}$") ? icon : null;
+
+    private static string ColumnClass(int columns) => columns switch { 1 => "col-12", 2 => "col-md-6", 4 => "col-md-3 col-sm-6", 6 => "col-md-2 col-sm-4", _ => "col-md-4" };
+
+    private RenderFragment HeadingTag(ContentBlock block) => b =>
+    {
+        var level = Math.Clamp(block.Level, 1, 6);
+        b.OpenElement(0, "h" + level);
+        b.AddAttribute(1, "class", Join("h" + Math.Min(level + 1, 6), "mb-3", block.Css));
+        b.AddContent(2, Locale.Text(block.Text));
+        b.CloseElement();
+    };
+}

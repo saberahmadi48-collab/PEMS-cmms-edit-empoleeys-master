@@ -1,3 +1,4 @@
+using PEMS.Tests.TestSupport;
 using System.Runtime.CompilerServices;
 using System.Xml.Linq;
 
@@ -11,7 +12,7 @@ public class SiteWideUiSystemTests
 {
     private static string Root() => Path.GetFullPath(Path.Combine(Path.GetDirectoryName(Here())!, "..", ".."));
     private static string Here([CallerFilePath] string p = "") => p;
-    private static string Web(params string[] parts) => File.ReadAllText(Path.Combine(new[] { Root(), "PEMS.Web" }.Concat(parts).ToArray()));
+    private static string Web(params string[] parts) => SourceTree.Text(Path.Combine(new[] { Root(), "PEMS.Web" }.Concat(parts).ToArray()));
 
     [Fact]
     public void Layout_LoadsUnifiedLayer_AfterAdminCss_AndSharedScript()
@@ -69,27 +70,12 @@ public class SiteWideUiSystemTests
     }
 
     [Fact]
-    public void LetterCreate_EveryFieldHasAnAssociatedLabel_AndEditorControlsAreNamed()
-    {
-        var view = Web("Views", "Letter", "Create.cshtml");
-        foreach (var name in new[] { "letterDate", "letterSubject", "letterBodyEditor", "letterPriority", "letterConf", "letterNumber" })
-        {
-            Assert.Contains($"for=\"{name}\"", view);
-            Assert.Contains($"id=\"{name}\"", view);
-        }
-        var rte = Web("Views", "Shared", "_RichTextEditorScripts.cshtml");
-        Assert.Contains("nameToolbar", rte);
-        Assert.Contains("aria-label", rte);
-        Assert.Contains("insertBefore(container", rte); // editor sits inside its field, not detached below the card
-    }
-
-    [Fact]
     public void AdminHeroes_DoNotRepeatPageTitleOrCarryDecorativeIcon()
     {
         var dir = Path.Combine(Root(), "PEMS.Web", "Areas", "Admin", "Views");
-        foreach (var f in Directory.EnumerateFiles(dir, "*.cshtml", SearchOption.AllDirectories))
+        foreach (var f in SourceTree.Files(dir, "*.cshtml"))
         {
-            var t = File.ReadAllText(f);
+            var t = SourceTree.Text(f);
             var i = t.IndexOf("admin-hero", StringComparison.Ordinal);
             if (i < 0) continue;
             var seg = t.Substring(i, Math.Min(700, t.Length - i));
@@ -101,14 +87,15 @@ public class SiteWideUiSystemTests
     [Fact]
     public void PageTitles_AreLocalizedAtTheSharedHeader_AndEveryLiteralControllerTitleHasAPersianTranslation()
     {
-        var header = Web("Views", "Shared", "_PageHeader.cshtml");
+        // B12 (SCRUM-1165): the _PageHeader partial is gone; the layout localizes the page title (the browser tab) at this one shared point
+        var header = Web("Views", "Shared", "_Layout.cshtml");
         Assert.Contains("Localizer[s]", header);
         Assert.Contains("ResourceNotFound", header);
         var fa = XDocument.Load(Path.Combine(Root(), "PEMS.Web", "Resources", "SharedResource.fa.resx")).Root!.Elements("data").Select(e => (string)e.Attribute("name")!).ToHashSet(StringComparer.Ordinal);
         var rx = new System.Text.RegularExpressions.Regex(@"ViewData\[""Title""\]\s*=\s*""([^""$]+)""\s*;");
         var missing = new List<string>();
         foreach (var f in Directory.EnumerateFiles(Path.Combine(Root(), "PEMS.Web", "Controllers"), "*.cs"))
-            foreach (System.Text.RegularExpressions.Match m in rx.Matches(File.ReadAllText(f)))
+            foreach (System.Text.RegularExpressions.Match m in rx.Matches(SourceTree.Text(f)))
             {
                 var t = m.Groups[1].Value;
                 if (!System.Text.RegularExpressions.Regex.IsMatch(t, "[\u0600-\u06FF]") && !fa.Contains(t)) missing.Add(t);

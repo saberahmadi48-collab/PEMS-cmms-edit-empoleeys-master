@@ -1,3 +1,4 @@
+using PEMS.Tests.TestSupport;
 using System.Text.RegularExpressions;
 
 namespace PEMS.Tests.Web;
@@ -17,7 +18,7 @@ public class UiStandardTests
         return dir!.FullName;
     }
 
-    private static string Web(params string[] parts) => File.ReadAllText(Path.Combine(new[] { Root(), "PEMS.Web" }.Concat(parts).ToArray()));
+    private static string Web(params string[] parts) => SourceTree.Text(Path.Combine(new[] { Root(), "PEMS.Web" }.Concat(parts).ToArray()));
 
     // ---------------------------------------------------------------- D1: dropdown menus are never clipped by card/scroll containers
 
@@ -46,7 +47,7 @@ public class UiStandardTests
     public void Views_DoNotHardCodeDropdownPositioningWorkarounds()
     {
         // per-page boundary/strategy hacks are what the shared default replaces
-        var offenders = AllViews().Where(f => Regex.IsMatch(File.ReadAllText(f), @"data-bs-boundary|data-bs-popper-config|data-bs-strategy"))
+        var offenders = AllViews().Where(f => Regex.IsMatch(SourceTree.Text(f), @"data-bs-boundary|data-bs-popper-config|data-bs-strategy"))
             .Select(f => Path.GetRelativePath(Root(), f)).ToList();
 
         Assert.True(offenders.Count == 0, "Use the shared Popper default instead: " + string.Join(", ", offenders));
@@ -63,9 +64,9 @@ public class UiStandardTests
         Assert.True(open >= 0 && close > open);
         var header = layout.Substring(open, close - open);
 
-        Assert.DoesNotContain("_ContextualHelpDrawer", header);
-        Assert.Contains("_ContextualHelpButton", header);
-        Assert.True(layout.IndexOf("_ContextualHelpDrawer", close, StringComparison.Ordinal) > close, "the drawer partial must be rendered after </header>");
+        Assert.DoesNotContain("<pems-help-drawer", header);
+        Assert.Contains("<pems-help-button", header);
+        Assert.True(layout.IndexOf("<pems-help-drawer", close, StringComparison.Ordinal) > close, "the help drawer must be rendered after </header>");
     }
 
     [Fact]
@@ -78,15 +79,16 @@ public class UiStandardTests
         Assert.DoesNotMatch(new Regex(@"class=""[^""]*\b(offcanvas|modal)\b"), header);
     }
 
+    // B12 (SCRUM-1172): the button and the drawer are the registered help-button and help-drawer components (their markup is tested in
+    // PEMS.UI.Tests/HelpComponentTests: the drawer holds no trigger button, the button targets #pemsHelpDrawer); the partials are gone.
     [Fact]
-    public void HelpDrawerPartial_NoLongerRendersTheTriggerButton()
+    public void HelpPartials_AreGone_TheLayoutUsesTheHelpComponents()
     {
-        var drawer = Web("Views", "Shared", "_ContextualHelpDrawer.cshtml");
-        var button = Web("Views", "Shared", "_ContextualHelpButton.cshtml");
-
-        Assert.DoesNotContain("pems-contextual-help-btn", drawer);
-        Assert.Contains("data-bs-target=\"#pemsHelpDrawer\"", button);
-        Assert.Contains("id=\"pemsHelpDrawer\"", drawer);
+        Assert.False(File.Exists(Path.Combine(Root(), "PEMS.Web", "Views", "Shared", "_ContextualHelpDrawer.cshtml")));
+        Assert.False(File.Exists(Path.Combine(Root(), "PEMS.Web", "Views", "Shared", "_ContextualHelpButton.cshtml")));
+        var layout = Web("Views", "Shared", "_Layout.cshtml");
+        Assert.Contains("<pems-help-button help-key=\"@(ViewData[\"HelpKey\"] as string)\" />", layout);
+        Assert.Contains("<pems-help-drawer ", layout);
     }
 
     // ---------------------------------------------------------------- D3: content inserted after load is enhanced
@@ -148,18 +150,14 @@ public class UiStandardTests
     public void ViewsThatRenderTheirOwnH1_MustHideTheGlobalPageTitle()
     {
         var offenders = AllViews()
-            .Where(f => !Path.GetFileName(f).StartsWith("_") && Regex.IsMatch(File.ReadAllText(f), @"<h1[\s>]"))
-            .Where(f => !File.ReadAllText(f).Contains("HidePageTitle"))
+            .Where(f => !Path.GetFileName(f).StartsWith("_") && Regex.IsMatch(SourceTree.Text(f), @"<h1[\s>]"))
+            .Where(f => !SourceTree.Text(f).Contains("HidePageTitle"))
             .Select(f => Path.GetRelativePath(Root(), f)).ToList();
 
         Assert.True(offenders.Count == 0, "A second <h1> duplicates the global page title; use <h2> or set ViewData[\"HidePageTitle\"]: " + string.Join(", ", offenders));
     }
 
-    [Fact]
-    public void MyWorkView_UsesNoH1()
-        => Assert.DoesNotMatch(new Regex(@"<h1[\s>]"), Web("Views", "MyWork", "Index.cshtml"));
-
     private static IEnumerable<string> AllViews() =>
-        Directory.EnumerateFiles(Path.Combine(Root(), "PEMS.Web"), "*.cshtml", SearchOption.AllDirectories)
+        SourceTree.Files(Path.Combine(Root(), "PEMS.Web"), "*.cshtml")
             .Where(f => !f.Contains(Path.DirectorySeparatorChar + "bin" + Path.DirectorySeparatorChar) && !f.Contains(Path.DirectorySeparatorChar + "obj" + Path.DirectorySeparatorChar));
 }

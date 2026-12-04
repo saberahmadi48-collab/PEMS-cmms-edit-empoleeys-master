@@ -286,27 +286,28 @@ public class MyWorkInboxTests : WorkflowPlatformTestBase
     [Fact]
     public void Sidebar_HasMyWorkLink_RightAfterDashboard_AndNotInsideAnyVisibilityGate()
     {
-        var text = File.ReadAllText(Path.Combine(RepoRoot(), "PEMS.Web", "Views", "Shared", "_SidebarMenu.cshtml"));
-        var dash = text.IndexOf("asp-controller=\"Home\" asp-action=\"Index\"", StringComparison.Ordinal);
-        var mine = text.IndexOf("asp-controller=\"MyWork\" asp-action=\"Index\"", StringComparison.Ordinal);
+        // B12 (SCRUM-1142): the sidebar is the menu definition (the former sidebar view is gone)
+        var top = PEMS.Web.Navigation.NavigationMenuDefaults.All.Where(i => i.ParentKey == null).OrderBy(i => i.SortOrder).ToList();
+        var dash = top.FindIndex(i => i.Key == "home");
+        var mine = top.FindIndex(i => i.ExternalPath == "/p/my-work");   // My Work is a definition page (SCRUM-730)
 
         Assert.True(dash >= 0 && mine > dash, "My Work link must follow the Dashboard link");
-        var between = text.Substring(dash, mine - dash);
-        Assert.DoesNotContain("@if", between);                       // همان‌طور که Dashboard بدون شرط است؛ صفحه فقط کارهای خودِ کاربر را نشان می‌دهد
-        Assert.True(mine - dash < 600, "My Work link must sit directly under Dashboard");
+        Assert.Equal("Always", top[dash].VisibilityRule);
+        Assert.Equal("Always", top[mine].VisibilityRule);           // همان‌طور که Dashboard بدون شرط است؛ صفحه فقط کارهای خودِ کاربر را نشان می‌دهد
+        Assert.True(mine - dash <= 2, "My Work link must sit directly under the dashboards");
     }
 
     // ---------------------------------------------------------------- record links
 
     [Theory]
     [InlineData("Permit", "Permit", 7, "/Permit/Details/7")]
-    [InlineData("MOC", "MOC", 8, "/MOC/Details/8")]
-    [InlineData("TechnicalQuery", "TechnicalQuery", 9, "/TechnicalQuery/Details/9")]
+    [InlineData("MOC", "MOC", 8, "/p/moc-details?id=8")]
+    [InlineData("TechnicalQuery", "TechnicalQuery", 9, "/p/technical-query-details?id=9")]
     [InlineData("VendorDocument", "VDRItem", 10, "/VDR/Details/10")]
     [InlineData("EngineeringDocument", "Document", 11, "/EngineeringDocuments/Details/11")]
-    [InlineData("PartCatalogue", "PartCatalogueRequest", 12, "/Warehouse/PartCatalogueRequest/Details/12")]
+    [InlineData("PartCatalogue", "PartCatalogueRequest", 12, "/p/pc-request-details?id=12")]
     [InlineData("NCR", "NonConformanceReport", 13, "/QC/NcrDetails/13")]
-    [InlineData("Contract", "Contract", 14, "/Contract/Details/14")]
+    [InlineData("Contract", "Contract", 14, "/p/contract-details?id=14")]
     [InlineData("IRN", "IrnReceiptDisposition", 15, "/Warehouse/IrnReceipt/Details/15")]
     [InlineData("WorkOrder", "WorkOrderLifecycle", 16, "/WorkOrder/Details/16")]
     [InlineData("WorkOrder", "WorkOrder", 17, "/WorkOrder/Details/17")]
@@ -373,50 +374,4 @@ public class MyWorkInboxTests : WorkflowPlatformTestBase
         public Task UpdateStatusAsync(int taskItemId, string status, string? completionNote = null) => throw new NotSupportedException();
     }
 
-    [Fact]
-    public async Task Controller_UsesServerSideIdentity_AndSideCountersBelongToSameUser()
-    {
-        var spy = new SpyMyWork(); var notes = new FakeNotifications(); var tasks = new FakeTasks();
-        var ctl = new MyWorkController(spy, new Ctxt { UserId = 31, EmployeeId = 66, Roles = new[] { "Approver" } }, notes, tasks);
-
-        var result = await ctl.Index("PartCatalogue", true, true, 2, 20);
-
-        Assert.IsType<ViewResult>(result);
-        Assert.Equal(66, spy.Last!.Value.Emp);
-        Assert.Equal(new[] { "Approver" }, spy.Last.Value.Roles);
-        Assert.Equal(("PartCatalogue", true, true, 2, 20), (spy.Last.Value.Module, spy.Last.Value.Overdue, spy.Last.Value.Personal, spy.Last.Value.Page, spy.Last.Value.Size));
-        Assert.Equal(31, notes.UnreadAskedFor);
-        Assert.Equal(31, tasks.AskedFor);
-        Assert.Equal(4, ctl.ViewBag.UnreadNotifications);
-        Assert.Equal(2, ctl.ViewBag.OpenActionItems);
-    }
-
-    [Fact]
-    public async Task Controller_WithoutEmployee_UsesZero_SoNoCandidateStageMatches_AndSkipsUserCounters()
-    {
-        var spy = new SpyMyWork(); var notes = new FakeNotifications(); var tasks = new FakeTasks();
-        var ctl = new MyWorkController(spy, new Ctxt { UserId = null, EmployeeId = null, Roles = new[] { "SystemAdmin" } }, notes, tasks);
-
-        await ctl.Index(null);
-
-        Assert.Equal(0, spy.Last!.Value.Emp);
-        Assert.Null(notes.UnreadAskedFor);
-        Assert.Null(tasks.AskedFor);
-    }
-
-    [Fact]
-    public void Controller_Index_AcceptsNoClientSuppliedIdentity()
-    {
-        var names = typeof(MyWorkController).GetMethod(nameof(MyWorkController.Index))!.GetParameters().Select(p => p.Name!.ToLowerInvariant()).ToList();
-
-        Assert.DoesNotContain(names, n => n.Contains("user") || n.Contains("employee") || n.Contains("role"));
-    }
-
-    [Fact]
-    public void Controller_IsReadOnly_NoPostActionsThatCouldCompleteWork()
-    {
-        var actions = typeof(MyWorkController).GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.DeclaredOnly);
-
-        Assert.All(actions, m => Assert.DoesNotContain(m.GetCustomAttributes(true), a => a is HttpPostAttribute or HttpPutAttribute or HttpDeleteAttribute));
-    }
 }

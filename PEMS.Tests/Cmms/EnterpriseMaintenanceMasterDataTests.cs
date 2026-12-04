@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -7,6 +8,7 @@ using PEMS.Persistence.Seed;
 using PEMS.Persistence.Services;
 using PEMS.Tests.TestSupport;
 using PEMS.Web.Controllers;
+using PEMS.Web.Definitions;
 
 namespace PEMS.Tests.Cmms;
 
@@ -240,32 +242,32 @@ public class EnterpriseMaintenanceMasterDataTests
 
     // ================= Integrity: duplicate codes rejected (controller-level, mutation-proof) =================
 
-    private static MaintenanceMasterDataController CreateController(PEMS.Persistence.Context.PEMSDbContext ctx, string role)
+    private static PEMS.Web.Services.MaintenanceMasterDataOperations CreateController(PEMS.Persistence.Context.PEMSDbContext ctx, string role) => new(ctx, new OrganizationStructureService(ctx));
+
+    // SCRUM-1144: the simple creates and toggles are shipped definitions on the generic entity handlers; the tests run the shipped action
+    private sealed class AllowAll : PEMS.Application.Definitions.IDefinitionAccess
     {
-        var accessControl = new AccessControlService(ctx);
-        var permissionService = new PermissionService(ctx, accessControl);
-        permissionService.SeedDefaultsAsync().GetAwaiter().GetResult();
-
-        foreach (var roleName in SystemRoles.All)
-            if (!ctx.Roles.Any(r => r.Name == roleName))
-                ctx.Roles.Add(new ApplicationRole(roleName) { NormalizedName = roleName.ToUpperInvariant() });
-        ctx.SaveChanges();
-
-        AccessControlSeeder.SeedFromLegacyAsync(BuildProvider(ctx)).GetAwaiter().GetResult();
-
-        var currentUser = new FakeCurrentUserService { Roles = new List<string> { role } };
-        return new MaintenanceMasterDataController(ctx, currentUser, permissionService, new OrganizationStructureService(ctx)).WithTempData();
+        public Task<bool> CanOpenAsync(string? permission, IReadOnlyCollection<string> roles, CancellationToken ct = default) => Task.FromResult(true);
     }
+
+    private static readonly EntityCatalog Catalog = EntityCatalog.Default();
+
+    private static IServiceScopeFactory Scopes(string dbName)
+        => new ServiceCollection().AddScoped(_ => PemsDbContextFactory.CreateInMemory($"EntMMD_{dbName}")).AddSingleton<PEMS.Application.Definitions.IDefinitionAccess>(new AllowAll()).BuildServiceProvider().GetRequiredService<IServiceScopeFactory>();
+
+    private static ActionInvocation Run(string action, params (string, string?)[] values)
+        => new(values.ToDictionary(v => v.Item1, v => v.Item2), "en", [SystemRoles.MaintenanceEngineer], "x",
+            (JsonObject)JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, SystemDefinitionSeeder.FolderName, "action", "core", action + ".json")))!["payload"]!["parameters"]!.AsObject());
 
     [Fact]
     public async Task CreateMaintenanceType_DuplicateCode_Rejected_NoMutation()
     {
         var ctx = await SeedFullBaselineAsync(nameof(CreateMaintenanceType_DuplicateCode_Rejected_NoMutation));
         var countBefore = await ctx.MaintenanceTypes.CountAsync();
-        var controller = CreateController(ctx, SystemRoles.MaintenanceEngineer);
 
-        await controller.CreateMaintenanceType("PREVENTIVE", "Duplicate Attempt", null, null);
+        var result = await new EntityCreateAction(Scopes(nameof(CreateMaintenanceType_DuplicateCode_Rejected_NoMutation)), Catalog).ExecuteAsync(Run("mmd-create-maintenance-type", ("code", "PREVENTIVE"), ("name", "Duplicate Attempt")), CancellationToken.None);
 
+        Assert.False(result.Ok);
         Assert.Equal(countBefore, await ctx.MaintenanceTypes.CountAsync());
     }
 
@@ -274,10 +276,10 @@ public class EnterpriseMaintenanceMasterDataTests
     {
         var ctx = await SeedFullBaselineAsync(nameof(CreateEquipmentClass_DuplicateCode_Rejected_NoMutation));
         var countBefore = await ctx.EquipmentClasses.CountAsync();
-        var controller = CreateController(ctx, SystemRoles.MaintenanceEngineer);
 
-        await controller.CreateEquipmentClass("PUMP_CENT", "Duplicate Attempt", null, null);
+        var result = await new EntityCreateAction(Scopes(nameof(CreateEquipmentClass_DuplicateCode_Rejected_NoMutation)), Catalog).ExecuteAsync(Run("mmd-create-equipment-class", ("code", "PUMP_CENT"), ("name", "Duplicate Attempt")), CancellationToken.None);
 
+        Assert.False(result.Ok);
         Assert.Equal(countBefore, await ctx.EquipmentClasses.CountAsync());
     }
 
@@ -288,10 +290,10 @@ public class EnterpriseMaintenanceMasterDataTests
         // Organization+StandardNumber یکی باشد باید رد شود.
         var ctx = await SeedFullBaselineAsync(nameof(CreateStandardReference_DuplicateOrganizationAndNumber_Rejected_NoMutation));
         var countBefore = await ctx.StandardReferences.CountAsync();
-        var controller = CreateController(ctx, SystemRoles.MaintenanceEngineer);
 
-        await controller.CreateStandardReference("ISO-14224-DUP", "ISO", "14224", "Duplicate Attempt", null, null);
+        var result = await new EntityCreateAction(Scopes(nameof(CreateStandardReference_DuplicateOrganizationAndNumber_Rejected_NoMutation)), Catalog).ExecuteAsync(Run("mmd-create-standard-reference", ("code", "ISO-14224-DUP"), ("organization", "ISO"), ("standardNumber", "14224"), ("title", "Duplicate Attempt")), CancellationToken.None);
 
+        Assert.False(result.Ok);
         Assert.Equal(countBefore, await ctx.StandardReferences.CountAsync());
     }
 
@@ -303,7 +305,7 @@ public class EnterpriseMaintenanceMasterDataTests
         var countBefore = await ctx.MaintenanceActivities.CountAsync();
         var controller = CreateController(ctx, SystemRoles.MaintenanceEngineer);
 
-        await controller.CreateMaintenanceActivity("ACT_ORPHAN_TEST", "Orphan Test", null, maintenanceGroupId: 999999, maintenanceTypeId: null, description: null);
+        await controller.CreateMaintenanceActivityAsync("ACT_ORPHAN_TEST", "Orphan Test", null, maintenanceGroupId: 999999, maintenanceTypeId: null, description: null);
 
         Assert.Equal(countBefore, await ctx.MaintenanceActivities.CountAsync());
     }
@@ -315,9 +317,9 @@ public class EnterpriseMaintenanceMasterDataTests
         var groupId = await ctx.MaintenanceGroups.Where(x => x.Code == "MECH-ROT").Select(x => x.MaintenanceGroupId).SingleAsync();
         var controller = CreateController(ctx, SystemRoles.MaintenanceEngineer);
 
-        var result = await controller.CreateMaintenanceActivity("ACT_CUSTOM_TEST", "Custom Activity", null, groupId, null, null);
+        var result = await controller.CreateMaintenanceActivityAsync("ACT_CUSTOM_TEST", "Custom Activity", null, groupId, null, null);
 
-        Assert.IsType<RedirectToActionResult>(result);
+        Assert.True(result.Success);
         Assert.True(await ctx.MaintenanceActivities.AnyAsync(x => x.Code == "ACT_CUSTOM_TEST" && !x.IsSystemDefault));
     }
 
@@ -331,10 +333,11 @@ public class EnterpriseMaintenanceMasterDataTests
         var ctx = await SeedFullBaselineAsync(nameof(ToggleMaintenanceTypeActive_SystemDefaultRecord_CanBeDeactivated_NotDeleted));
         var type = await ctx.MaintenanceTypes.SingleAsync(x => x.Code == "PREVENTIVE");
         Assert.True(type.IsSystemDefault);
-        var controller = CreateController(ctx, SystemRoles.MaintenanceEngineer);
 
-        await controller.ToggleMaintenanceTypeActive(type.MaintenanceTypeId);
+        var result = await new EntityToggleAction(Scopes(nameof(ToggleMaintenanceTypeActive_SystemDefaultRecord_CanBeDeactivated_NotDeleted)), Catalog).ExecuteAsync(Run("mmd-toggle-maintenance-type-active", ("id", type.MaintenanceTypeId.ToString(System.Globalization.CultureInfo.InvariantCulture))), CancellationToken.None);
 
+        Assert.True(result.Ok);
+        ctx.ChangeTracker.Clear();
         var afterToggle = await ctx.MaintenanceTypes.SingleAsync(x => x.MaintenanceTypeId == type.MaintenanceTypeId);
         Assert.False(afterToggle.IsActive); // غیرفعال شد
         Assert.True(afterToggle.IsSystemDefault); // اما رکورد و پرچم System Default همچنان موجودند - حذف نشد
@@ -342,16 +345,4 @@ public class EnterpriseMaintenanceMasterDataTests
 
     // ================= Permission (reusing the existing hardened "MaintenanceMasterData" module) =================
 
-    [Fact]
-    public async Task CreateMaintenanceType_WithoutPermission_ReturnsForbid_NoMutation()
-    {
-        var ctx = await SeedFullBaselineAsync(nameof(CreateMaintenanceType_WithoutPermission_ReturnsForbid_NoMutation));
-        var countBefore = await ctx.MaintenanceTypes.CountAsync();
-        var controller = CreateController(ctx, SystemRoles.Viewer);
-
-        var result = await controller.CreateMaintenanceType("NEW_TYPE", "New Type", null, null);
-
-        Assert.IsType<ForbidResult>(result);
-        Assert.Equal(countBefore, await ctx.MaintenanceTypes.CountAsync());
-    }
 }

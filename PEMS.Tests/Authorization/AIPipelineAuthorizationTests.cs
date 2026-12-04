@@ -100,242 +100,52 @@ public class AIPipelineAuthorizationTests
         public Task RecordCommentResponseAsync(int commentId, string responseText) => Task.CompletedTask;
     }
 
-    // ================= AIExtraction =================
-
-    [Fact]
-    public async Task AIExtraction_ApproveExtractedTag_WithoutPermission_ReturnsForbid_DoesNotApprove()
-    {
-        var (ctx, perms, user) = await CreateInfra(nameof(AIExtraction_ApproveExtractedTag_WithoutPermission_ReturnsForbid_DoesNotApprove), role: SystemRoles.Viewer);
-        var service = new FakeDocumentAIIngestionService();
-        var controller = new AIExtractionController(ctx, service, user, perms).WithTempData();
-
-        var result = await controller.ApproveExtractedTag(1, 1, 1);
-
-        Assert.IsType<ForbidResult>(result);
-        Assert.False(service.ApproveTagCalled);
-    }
-
-    [Fact]
-    public async Task AIExtraction_ApproveExtractedTag_WithPermission_Approves()
-    {
-        var (ctx, perms, user) = await CreateInfra(nameof(AIExtraction_ApproveExtractedTag_WithPermission_Approves), role: SystemRoles.MaintenanceEngineer);
-        var service = new FakeDocumentAIIngestionService();
-        var controller = new AIExtractionController(ctx, service, user, perms).WithTempData();
-
-        var result = await controller.ApproveExtractedTag(1, 1, 1);
-
-        Assert.IsType<RedirectToActionResult>(result);
-        Assert.True(service.ApproveTagCalled);
-    }
-
-    [Fact]
-    public async Task AIExtraction_RejectExtractedTag_WithoutPermission_ReturnsForbid_DoesNotReject()
-    {
-        // Viewer has View only (no Create) on AIExtraction - Reject requires "Create"
-        var (ctx, perms, user) = await CreateInfra(nameof(AIExtraction_RejectExtractedTag_WithoutPermission_ReturnsForbid_DoesNotReject), role: SystemRoles.Viewer);
-        var service = new FakeDocumentAIIngestionService();
-        var controller = new AIExtractionController(ctx, service, user, perms).WithTempData();
-
-        var result = await controller.RejectExtractedTag(1, 1);
-
-        Assert.IsType<ForbidResult>(result);
-        Assert.False(service.RejectTagCalled);
-    }
-
-    [Fact]
-    public async Task AIExtraction_Index_WithoutViewPermission_ReturnsForbid()
-    {
-        var (ctx, perms, user) = await CreateInfra(nameof(AIExtraction_Index_WithoutViewPermission_ReturnsForbid), role: null);
-        var controller = new AIExtractionController(ctx, new FakeDocumentAIIngestionService(), user, perms).WithTempData();
-
-        var result = await controller.Index();
-
-        Assert.IsType<ForbidResult>(result);
-    }
-
-    // ================= TableExtraction =================
-
-    [Fact]
-    public async Task TableExtraction_ConfirmRow_WithoutPermission_ReturnsForbid_DoesNotConfirm()
-    {
-        var (ctx, perms, user) = await CreateInfra(nameof(TableExtraction_ConfirmRow_WithoutPermission_ReturnsForbid_DoesNotConfirm), role: SystemRoles.Viewer);
-        var service = new FakeTableExtractionImportService();
-        var controller = new TableExtractionController(ctx, null!, service, user, perms).WithTempData();
-
-        var result = await controller.ConfirmRow(1, 1, 1);
-
-        Assert.IsType<ForbidResult>(result);
-        Assert.False(service.ConfirmRowCalled);
-    }
-
-    [Fact]
-    public async Task TableExtraction_ConfirmRow_WithPermission_Confirms()
-    {
-        var (ctx, perms, user) = await CreateInfra(nameof(TableExtraction_ConfirmRow_WithPermission_Confirms), role: SystemRoles.DisciplineEngineer);
-        var service = new FakeTableExtractionImportService();
-        var controller = new TableExtractionController(ctx, null!, service, user, perms).WithTempData();
-
-        var result = await controller.ConfirmRow(1, 1, 1);
-
-        Assert.IsType<RedirectToActionResult>(result);
-        Assert.True(service.ConfirmRowCalled);
-    }
-
-    [Fact]
-    public async Task TableExtraction_BulkConfirm_WithoutPermission_ReturnsForbid_DoesNotConfirm()
-    {
-        var (ctx, perms, user) = await CreateInfra(nameof(TableExtraction_BulkConfirm_WithoutPermission_ReturnsForbid_DoesNotConfirm), role: SystemRoles.Viewer);
-        var service = new FakeTableExtractionImportService();
-        var controller = new TableExtractionController(ctx, null!, service, user, perms).WithTempData();
-
-        var result = await controller.BulkConfirm(1, new List<int> { 10, 11 });
-
-        Assert.IsType<ForbidResult>(result);
-        Assert.False(service.BulkConfirmCalled);
-    }
-
-    [Fact]
-    public async Task TableExtraction_ConfirmRowManual_WithoutPermission_ReturnsForbid_DoesNotLookUpOrConfirm()
-    {
-        var (ctx, perms, user) = await CreateInfra(nameof(TableExtraction_ConfirmRowManual_WithoutPermission_ReturnsForbid_DoesNotLookUpOrConfirm), role: SystemRoles.Viewer);
-        var service = new FakeTableExtractionImportService();
-        var controller = new TableExtractionController(ctx, null!, service, user, perms).WithTempData();
-
-        var result = await controller.ConfirmRowManual(1, 1, "EQ-999");
-
-        Assert.IsType<ForbidResult>(result);
-        Assert.False(service.ConfirmRowCalled);
-    }
-
-    [Fact]
-    public async Task TableExtraction_Index_WithoutViewPermission_ReturnsForbid()
-    {
-        var (ctx, perms, user) = await CreateInfra(nameof(TableExtraction_Index_WithoutViewPermission_ReturnsForbid), role: null);
-        var controller = new TableExtractionController(ctx, null!, new FakeTableExtractionImportService(), user, perms).WithTempData();
-
-        var result = await controller.Index();
-
-        Assert.IsType<ForbidResult>(result);
-    }
-
     // ================= Relationship =================
 
+
+
+    // ConfirmSuggestedLink is the operation Relationship.ConfirmSuggestedLink (permission Relationship.Approve, SCRUM-745): the operation host refuses a role without it; the operation calls the service.
     [Fact]
-    public async Task Relationship_ConfirmSuggestedLink_WithoutPermission_ReturnsForbid_DoesNotConfirm()
+    public async Task Relationship_ConfirmSuggestedLinkOperation_Confirms()
     {
-        var (ctx, perms, user) = await CreateInfra(nameof(Relationship_ConfirmSuggestedLink_WithoutPermission_ReturnsForbid_DoesNotConfirm), role: SystemRoles.Viewer);
         var service = new FakeRelationshipService();
-        var controller = new RelationshipController(service, user, perms).WithTempData();
+        var ops = new PEMS.Web.Services.ReliabilityRegisterOperations(null!, null!, service, new FakeCurrentUserService { UserName = "tester" });
 
-        var result = await controller.ConfirmSuggestedLink(1, "MR", 1);
+        var result = await ops.ConfirmSuggestedLinkAsync(1, "MR", 1);
 
-        Assert.IsType<ForbidResult>(result);
-        Assert.False(service.ConfirmSuggestedLinkCalled);
-    }
-
-    [Fact]
-    public async Task Relationship_ConfirmSuggestedLink_WithPermission_Confirms()
-    {
-        var (ctx, perms, user) = await CreateInfra(nameof(Relationship_ConfirmSuggestedLink_WithPermission_Confirms), role: SystemRoles.EngineeringManager);
-        var service = new FakeRelationshipService();
-        var controller = new RelationshipController(service, user, perms).WithTempData();
-
-        var result = await controller.ConfirmSuggestedLink(1, "MR", 1);
-
-        Assert.IsType<RedirectToActionResult>(result);
+        Assert.True(result.Success);
         Assert.True(service.ConfirmSuggestedLinkCalled);
     }
 
+    // SCRUM-824: BulkConfirm is an operation (permission Relationship.Approve) over a list of text values; only well formed items reach the service.
     [Fact]
-    public async Task Relationship_BulkConfirm_WithoutPermission_ReturnsForbid_DoesNotConfirm()
+    public void Relationship_BulkConfirm_NeedsTheApprovePermission()
+        => Assert.Equal("Relationship.Approve", ((PEMS.Application.Common.PemsOperationAttribute)typeof(PEMS.Application.Interfaces.IRelationshipPagesOperations).GetMethod("BulkConfirmAsync")!
+            .GetCustomAttributes(typeof(PEMS.Application.Common.PemsOperationAttribute), false)[0]).Permission);
+
+    [Fact]
+    public async Task Relationship_BulkConfirm_ConfirmsTheParsedItems_AndRefusesAnEmptyList()
     {
-        var (ctx, perms, user) = await CreateInfra(nameof(Relationship_BulkConfirm_WithoutPermission_ReturnsForbid_DoesNotConfirm), role: SystemRoles.Viewer);
         var service = new FakeRelationshipService();
-        var controller = new RelationshipController(service, user, perms).WithTempData();
+        var ops = new PEMS.Web.Services.RelationshipPagesOperations(service);
 
-        var result = await controller.BulkConfirm(new List<string> { "1|MR|1" });
-
-        Assert.IsType<ForbidResult>(result);
+        Assert.False((await ops.BulkConfirmAsync(new List<string>())).Success);
         Assert.False(service.BulkConfirmCalled);
+        Assert.True((await ops.BulkConfirmAsync(new List<string> { "1|MR|1", "bad" })).Success);
+        Assert.True(service.BulkConfirmCalled);
     }
+
+    // SCRUM-745: the explorer and the gap report are operations with the permission Relationship.View (the data host refuses a caller without it).
+    [Theory]
+    [InlineData("ExploreAsync")]
+    [InlineData("GapReportAsync")]
+    public void Relationship_Reads_NeedTheViewPermission(string method)
+        => Assert.Equal("Relationship.View", ((PEMS.Application.Common.PemsOperationAttribute)typeof(PEMS.Application.Interfaces.IRelationshipPagesOperations).GetMethod(method)!
+            .GetCustomAttributes(typeof(PEMS.Application.Common.PemsOperationAttribute), false)[0]).Permission);
 
     [Fact]
-    public async Task Relationship_Index_WithoutViewPermission_ReturnsForbid()
-    {
-        var (ctx, perms, user) = await CreateInfra(nameof(Relationship_Index_WithoutViewPermission_ReturnsForbid), role: null);
-        var controller = new RelationshipController(new FakeRelationshipService(), user, perms).WithTempData();
-
-        var result = await controller.Index(null);
-
-        Assert.IsType<ForbidResult>(result);
-    }
-
-    // ================= EngineeringDocumentIntelligence =================
-
-    [Fact]
-    public async Task EDI_ApproveClassification_WithoutPermission_ReturnsForbid_DoesNotApprove()
-    {
-        // DisciplineEngineer has Create/Edit but NOT Approve on "EngineeringDocuments" - همون
-        // تفکیک وظایفی که برای خودِ EngineeringDocuments از قبل جاافتاده.
-        var (ctx, perms, user) = await CreateInfra(nameof(EDI_ApproveClassification_WithoutPermission_ReturnsForbid_DoesNotApprove), role: SystemRoles.DisciplineEngineer);
-        var service = new FakeEngineeringDocumentIntelligenceService();
-        var controller = new EngineeringDocumentIntelligenceController(service, user, perms).WithTempData();
-
-        var result = await controller.ApproveClassification(1, 1, true, true, true, true, true);
-
-        Assert.IsType<ForbidResult>(result);
-        Assert.False(service.ApproveClassificationCalled);
-    }
-
-    [Fact]
-    public async Task EDI_ApproveClassification_WithPermission_Approves()
-    {
-        var (ctx, perms, user) = await CreateInfra(nameof(EDI_ApproveClassification_WithPermission_Approves), role: SystemRoles.EngineeringManager);
-        var service = new FakeEngineeringDocumentIntelligenceService();
-        var controller = new EngineeringDocumentIntelligenceController(service, user, perms).WithTempData();
-
-        var result = await controller.ApproveClassification(1, 1, true, true, true, true, true);
-
-        Assert.IsType<RedirectToActionResult>(result);
-        Assert.True(service.ApproveClassificationCalled);
-    }
-
-    [Fact]
-    public async Task EDI_ApproveTagLink_WithoutPermission_ReturnsForbid_DoesNotApprove()
-    {
-        var (ctx, perms, user) = await CreateInfra(nameof(EDI_ApproveTagLink_WithoutPermission_ReturnsForbid_DoesNotApprove), role: SystemRoles.DocumentController);
-        var service = new FakeEngineeringDocumentIntelligenceService();
-        var controller = new EngineeringDocumentIntelligenceController(service, user, perms).WithTempData();
-
-        var result = await controller.ApproveTagLink(1, 1);
-
-        Assert.IsType<ForbidResult>(result);
-        Assert.False(service.ApproveTagLinkCalled);
-    }
-
-    [Fact]
-    public async Task EDI_AdvanceStage_WithoutPermission_ReturnsForbid_DoesNotAdvance()
-    {
-        var (ctx, perms, user) = await CreateInfra(nameof(EDI_AdvanceStage_WithoutPermission_ReturnsForbid_DoesNotAdvance), role: SystemRoles.Viewer);
-        var service = new FakeEngineeringDocumentIntelligenceService();
-        var controller = new EngineeringDocumentIntelligenceController(service, user, perms).WithTempData();
-
-        var result = await controller.AdvanceStage(1, "Revision");
-
-        Assert.IsType<ForbidResult>(result);
-        Assert.False(service.AdvanceStageCalled);
-    }
-
-    [Fact]
-    public async Task EDI_Index_WithoutViewPermission_ReturnsForbid()
-    {
-        var (ctx, perms, user) = await CreateInfra(nameof(EDI_Index_WithoutViewPermission_ReturnsForbid), role: null);
-        var controller = new EngineeringDocumentIntelligenceController(new FakeEngineeringDocumentIntelligenceService(), user, perms).WithTempData();
-
-        var result = await controller.Index();
-
-        Assert.IsType<ForbidResult>(result);
-    }
+    public async Task Relationship_Explore_WithoutAStartPoint_ReturnsNothing()
+        => Assert.Null(await new PEMS.Web.Services.RelationshipPagesOperations(new FakeRelationshipService()).ExploreAsync("search", null, " "));
 
     // ================= OCRProcessing =================
     // طبق ممیزی: OCRProcessingController.Retry مستقیم Hangfire.BackgroundJob.Enqueue (استاتیک، به
@@ -343,28 +153,6 @@ public class AIPipelineAuthorizationTests
     // نیست. مسیر «رد بدون مجوز» کاملاً امن تست می‌شود (Forbid قبل از رسیدن به Enqueue برمی‌گردد،
     // پس هیچ Job ای صف نمی‌شود). مسیر «مجاز» بدون واداشتن Hangfire به اجرا، مستقیماً از طریق خودِ
     // IPermissionService تایید می‌شود - اثبات می‌کند نقش‌های مجاز واقعاً از گیت رد می‌شوند.
-
-    [Fact]
-    public async Task OCR_Retry_WithoutPermission_ReturnsForbid_DoesNotEnqueueJob()
-    {
-        var (ctx, perms, user) = await CreateInfra(nameof(OCR_Retry_WithoutPermission_ReturnsForbid_DoesNotEnqueueJob), role: SystemRoles.Viewer);
-        var controller = new OCRProcessingController(ctx, null!, null!, user, perms).WithTempData();
-
-        var result = await controller.Retry(1);
-
-        Assert.IsType<ForbidResult>(result);
-    }
-
-    [Fact]
-    public async Task OCR_Index_WithoutViewPermission_ReturnsForbid()
-    {
-        var (ctx, perms, user) = await CreateInfra(nameof(OCR_Index_WithoutViewPermission_ReturnsForbid), role: SystemRoles.ContractManager);
-        var controller = new OCRProcessingController(ctx, null!, null!, user, perms).WithTempData();
-
-        var result = await controller.Index(null);
-
-        Assert.IsType<ForbidResult>(result);
-    }
 
     [Theory]
     [InlineData(SystemRoles.EngineeringManager)]

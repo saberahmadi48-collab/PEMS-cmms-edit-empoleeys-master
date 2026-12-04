@@ -1,132 +1,90 @@
-using Microsoft.AspNetCore.Mvc;
-using Microsoft.Extensions.DependencyInjection;
+﻿using Microsoft.Extensions.DependencyInjection;
+using PEMS.Application.Interfaces;
 using PEMS.Persistence.Identity;
 using PEMS.Persistence.Seed;
 using PEMS.Persistence.Services;
 using PEMS.Tests.TestSupport;
-using PEMS.Web.Controllers;
 
 namespace PEMS.Tests.Authorization;
 
 /// <summary>
-/// طبق «Functional Location Master Data Import» بند ۱۵: همان الگوی EquipmentImportController -
-/// Upload/Review/ToggleRow با Create، Commit (پرریسک‌ترین) با Approve، Discard با Delete.
+/// طبق «Functional Location Master Data Import» بند ۱۵: همان الگوی EquipmentImportController - خواندن/Review با View،
+/// Upload/ToggleRow با Create، Commit (پرریسک‌ترین) با Approve، Discard با Delete. SCRUM-701: کنترلر حذف شد؛ همه عملیات
+/// تعریف‌محور هستند و گیت، مجوز عملیات است (action host پیش از صدا زدن عملیات آن را می‌سنجد).
 /// </summary>
 public class FunctionalLocationImportControllerAuthorizationTests
 {
-    private static async Task<(FunctionalLocationImportController Controller, PEMS.Persistence.Context.PEMSDbContext Ctx)> CreateController(
-        string dbName, string? role)
+    private static string PermissionOf(string method)
+        => ((PEMS.Application.Common.PemsOperationAttribute)typeof(IFunctionalLocationImportOperations).GetMethod(method)!
+            .GetCustomAttributes(typeof(PEMS.Application.Common.PemsOperationAttribute), false)[0]).Permission!;
+
+    private static async Task<bool> MayAsync(string dbName, string? role, string method)
     {
-        var ctx = PemsDbContextFactory.CreateInMemory($"FLImportAuth_{dbName}");
+        var ctx = PemsDbContextFactory.CreateInMemory($"FLImportOps_{dbName}");
         foreach (var roleName in SystemRoles.All)
             ctx.Roles.Add(new ApplicationRole(roleName) { NormalizedName = roleName.ToUpperInvariant() });
         await ctx.SaveChangesAsync();
-
-        var accessControl = new AccessControlService(ctx);
-        var permissionService = new PermissionService(ctx, accessControl);
+        var permissionService = new PermissionService(ctx, new AccessControlService(ctx));
         await permissionService.SeedDefaultsAsync();
-
         var services = new ServiceCollection();
         services.AddSingleton(ctx);
         await AccessControlSeeder.SeedFromLegacyAsync(services.BuildServiceProvider());
+        var parts = PermissionOf(method).Split('.');
+        return await permissionService.HasPermissionAsync(role != null ? new List<string> { role } : new List<string>(), parts[0], parts[1]);
+    }
 
-        var currentUser = new FakeCurrentUserService { Roles = role != null ? new List<string> { role } : new List<string>() };
-        var importService = new FunctionalLocationImportService(ctx);
+    private static PEMS.Web.Services.FunctionalLocationImportOperations Ops(string dbName)
+        => new(new FunctionalLocationImportService(PemsDbContextFactory.CreateInMemory($"FLImportOpsRun_{dbName}")));
 
-        var controller = new FunctionalLocationImportController(importService, ctx, currentUser, permissionService).WithTempData();
-        return (controller, ctx);
+    [Fact]
+    public async Task Batches_NoPermission_IsNotAllowed()
+        => Assert.False(await MayAsync(nameof(Batches_NoPermission_IsNotAllowed), null, "BatchesAsync"));
+
+    [Fact]
+    public async Task Batches_ViewerRole_CanView_AndNoBatchesYet()
+    {
+        Assert.True(await MayAsync(nameof(Batches_ViewerRole_CanView_AndNoBatchesYet), SystemRoles.Viewer, "BatchesAsync"));
+        Assert.Empty(await Ops("batches").BatchesAsync());
     }
 
     [Fact]
-    public async Task Index_NoPermission_ReturnsForbid()
+    public async Task Upload_ViewerRole_IsNotAllowed_AndAnEmptyFileIsRefused()
     {
-        var (controller, _) = await CreateController(nameof(Index_NoPermission_ReturnsForbid), role: null);
-
-        var result = await controller.Index();
-
-        Assert.IsType<ForbidResult>(result);
+        Assert.False(await MayAsync(nameof(Upload_ViewerRole_IsNotAllowed_AndAnEmptyFileIsRefused), SystemRoles.Viewer, "UploadAsync"));
+        var result = await Ops("upload").UploadAsync(null, [], "x.xlsx");
+        Assert.False(result.Success);
     }
 
     [Fact]
-    public async Task Index_ViewerRole_CanView()
+    public async Task Rows_NoPermission_IsNotAllowed_AndAMissingBatchHasNoRows()
     {
-        var (controller, _) = await CreateController(nameof(Index_ViewerRole_CanView), role: SystemRoles.Viewer);
-
-        var result = await controller.Index();
-
-        Assert.IsType<ViewResult>(result);
+        Assert.False(await MayAsync(nameof(Rows_NoPermission_IsNotAllowed_AndAMissingBatchHasNoRows), null, "RowsAsync"));
+        Assert.Empty(await Ops("rows").RowsAsync(99999));
     }
 
     [Fact]
-    public async Task Upload_ViewerRole_CannotUpload_ReturnsForbid()
+    public async Task Commit_QAManagerWithoutApprove_IsNotAllowed()
+        => Assert.False(await MayAsync(nameof(Commit_QAManagerWithoutApprove_IsNotAllowed), SystemRoles.QAManager, "CommitAsync"));
+
+    [Fact]
+    public async Task Commit_MaintenanceEngineer_HasApprove_AndMissingBatchStillThrows()
     {
-        var (controller, _) = await CreateController(nameof(Upload_ViewerRole_CannotUpload_ReturnsForbid), role: SystemRoles.Viewer);
-
-        var result = await controller.Upload(null!);
-
-        Assert.IsType<ForbidResult>(result);
+        Assert.True(await MayAsync(nameof(Commit_MaintenanceEngineer_HasApprove_AndMissingBatchStillThrows), SystemRoles.MaintenanceEngineer, "CommitAsync"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Ops("commit").CommitAsync(99999));
     }
 
     [Fact]
-    public async Task Commit_MaintenanceEngineerWithoutApprove_Fails_Forbidden()
+    public async Task Discard_ViewerRole_IsNotAllowed()
+        => Assert.False(await MayAsync(nameof(Discard_ViewerRole_IsNotAllowed), SystemRoles.Viewer, "DiscardAsync"));
+
+    [Fact]
+    public async Task Discard_EngineeringManager_IsAllowed_AndMissingBatchIsSilent()
     {
-        // طبق سند مستر: Commit پرریسک‌ترین اکشن است و باید Approve بخواهد - نه فقط Create/Edit.
-        // MaintenanceEngineer طبق seed این ماژول واقعاً Approve هم دارد؛ برای اثبات گیت واقعی
-        // بودن، یک نقشی که اصلاً روی این ماژول مجوزی ندارد استفاده می‌شود.
-        var (controller, _) = await CreateController(nameof(Commit_MaintenanceEngineerWithoutApprove_Fails_Forbidden), role: SystemRoles.QAManager);
-
-        var result = await controller.Commit(99999);
-
-        Assert.IsType<ForbidResult>(result);
+        Assert.True(await MayAsync(nameof(Discard_EngineeringManager_IsAllowed_AndMissingBatchIsSilent), SystemRoles.EngineeringManager, "DiscardAsync"));
+        Assert.True((await Ops("discard").DiscardAsync(99999)).Success);
     }
 
     [Fact]
-    public async Task Commit_MaintenanceEngineer_HasApprove_GateAllowsThrough()
-    {
-        var (controller, _) = await CreateController(nameof(Commit_MaintenanceEngineer_HasApprove_GateAllowsThrough), role: SystemRoles.MaintenanceEngineer);
-
-        // Batch ناموجود عمداً استفاده شد - هدف فقط اثبات عبور از گیت مجوز است
-        await Assert.ThrowsAsync<InvalidOperationException>(() => controller.Commit(99999));
-    }
-
-    [Fact]
-    public async Task Discard_ViewerRole_CannotDiscard_ReturnsForbid()
-    {
-        var (controller, _) = await CreateController(nameof(Discard_ViewerRole_CannotDiscard_ReturnsForbid), role: SystemRoles.Viewer);
-
-        var result = await controller.Discard(99999);
-
-        Assert.IsType<ForbidResult>(result);
-    }
-
-    [Fact]
-    public async Task Discard_EngineeringManager_GateAllowsThrough()
-    {
-        var (controller, _) = await CreateController(nameof(Discard_EngineeringManager_GateAllowsThrough), role: SystemRoles.EngineeringManager);
-
-        var result = await controller.Discard(99999);
-
-        // Batch ناموجود => DiscardBatchAsync بی‌صدا برمی‌گردد - نتیجه فقط اثبات عبور از گیت است
-        Assert.IsType<RedirectToActionResult>(result);
-    }
-
-    [Fact]
-    public async Task ToggleRow_ViewerRole_CannotToggle_ReturnsForbid()
-    {
-        var (controller, _) = await CreateController(nameof(ToggleRow_ViewerRole_CannotToggle_ReturnsForbid), role: SystemRoles.Viewer);
-
-        var result = await controller.ToggleRow(1, true, 1);
-
-        Assert.IsType<ForbidResult>(result);
-    }
-
-    [Fact]
-    public async Task Review_NoPermission_ReturnsForbid()
-    {
-        var (controller, _) = await CreateController(nameof(Review_NoPermission_ReturnsForbid), role: null);
-
-        var result = await controller.Review(1);
-
-        Assert.IsType<ForbidResult>(result);
-    }
+    public async Task ToggleRow_ViewerRole_IsNotAllowed()
+        => Assert.False(await MayAsync(nameof(ToggleRow_ViewerRole_IsNotAllowed), SystemRoles.Viewer, "ToggleRowAsync"));
 }

@@ -15,10 +15,14 @@ namespace PEMS.Persistence.Services.SearchProviders;
 /// </summary>
 public class HelpArticleSearchProvider : ISearchableEntityProvider
 {
+    private static string T(string fa, string en) => System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "fa" ? fa : en;
+
     private readonly PEMSDbContext _context;
 
     public string EntityType => "HelpArticle";
-    public string DisplayName => "راهنما";
+    public string DisplayName => T("راهنما", "Help articles");
+    // SCRUM-64 security contract: the rule of the page the results open.
+    public SearchAccessRule Access => SearchAccessRule.AnyUser(rowScope: "published articles only");
 
     public HelpArticleSearchProvider(PEMSDbContext context)
     {
@@ -56,7 +60,8 @@ public class HelpArticleSearchProvider : ISearchableEntityProvider
                 Label = x.Translation.Title,
                 HighlightedLabel = SearchScoring.Highlight(x.Translation.Title, query),
                 SubLabel = x.Translation.Summary,
-                Url = $"/Help/Article/{x.Translation.Article!.Code}",
+                // SCRUM-548: HelpController.Article(string code) reads the code from the query string; "/Help/Article/{code}" was a 404.
+                Url = $"/Help/Article?code={Uri.EscapeDataString(x.Translation.Article!.Code)}",
                 Score = x.Score
             }).ToList();
 

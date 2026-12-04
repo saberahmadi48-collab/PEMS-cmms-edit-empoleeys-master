@@ -1,0 +1,109 @@
+{
+  "kind": "page",
+  "key": "corp-strategy-statement",
+  "appKey": "core",
+  "version": 1,
+  "title": {
+    "fa": "ارکان جهت‌ساز",
+    "en": "Direction statement"
+  },
+  "description": {
+    "fa": "فهرست ارکان جهت‌ساز (تعریف صفحه)",
+    "en": "Direction statement list (page definition)"
+  },
+  "payload": {
+    "layout": "list-page",
+    "route": "corp-strategy-statement",
+    "template": "entity-list",
+    "args": {
+      "id": "corp-strategy-statement",
+      "url": "/d/corp-strategy-statement-grid",
+      "idField": "id",
+      "viewsKey": "corp-strategy-statement",
+      "columns": [
+        {
+          "key": "unitCode",
+          "header": {
+            "fa": "کد واحد",
+            "en": "Unit code"
+          },
+          "width": 160
+        },
+        {
+          "key": "unitName",
+          "header": {
+            "fa": "واحد سازمانی",
+            "en": "Organisation unit"
+          },
+          "width": 160
+        },
+        {
+          "key": "kpiPrefix",
+          "header": {
+            "fa": "پیشوند بانک شاخص واحد",
+            "en": "Indicator bank prefix of the unit"
+          },
+          "width": 160
+        },
+        {
+          "key": "isActive",
+          "header": {
+            "fa": "فعال",
+            "en": "Active"
+          },
+          "width": 90,
+          "type": "bool"
+        },
+        {
+          "key": "_actions",
+          "header": {
+            "fa": "عملیات",
+            "en": "Actions"
+          },
+          "type": "actions",
+          "width": 260,
+          "sortable": false,
+          "filterable": false,
+          "actions": [
+            {
+              "key": "open",
+              "label": {
+                "fa": "باز کردن",
+                "en": "Open"
+              },
+              "url": "/p/corp-strategy-statement-details?id={id}",
+              "method": "get"
+            },
+            {
+              "key": "edit",
+              "label": {
+                "fa": "ویرایش",
+                "en": "Edit"
+              },
+              "url": "/f/corp-strategy-statement-edit/{id}",
+              "method": "get"
+            },
+            {
+              "key": "toggle",
+              "label": {
+                "fa": "فعال / غیرفعال",
+                "en": "Activate / deactivate"
+              },
+              "url": "/a/corp-strategy-statement-toggle",
+              "method": "post",
+              "confirm": {
+                "fa": "وضعیت تغییر کند؟",
+                "en": "Change the status?"
+              }
+            }
+          ]
+        }
+      ],
+      "newUrl": "/f/corp-strategy-statement-create",
+      "newLabel": {
+        "fa": "ارکان جهت‌ساز جدید",
+        "en": "New direction statement"
+      }
+    }
+  }
+}

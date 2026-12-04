@@ -1,0 +1,402 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using PEMS.Application.Definitions;
+using PEMS.Application.Expressions;
+
+namespace PEMS.Web.Definitions;
+
+// SCRUM-34 (#10) and SCRUM-38 (#14), ADR-0001 and ADR-0017: the records of a module are a definition. A record type is a real table mod.{key} (the key with '-' as '_') with the system columns and one
+// column per field. The table is created and extended (additive only) at start by RecordSchemaApplier; rows are read by the record providers (record, record-options, record-aggregate) and written by the
+// record handlers (record.create, record.update, record.delete, record.toggle). No entity class, DbSet, EF migration or catalog line is written for a module: what differs between modules is data.
+
+/// <summary>One field of a record type: a column of its table.</summary>
+public sealed record RecordField(string Name, string Type, int? MaxLength, bool Multiline, int Precision, int Scale, bool Required, bool Unique, string? Target, string? List, string? Workflow,
+    JsonNode? Default, decimal? Min, decimal? Max)
+{
+    /// <summary>The CLR type a posted value is converted to (the same conversion as the entity handlers).</summary>
+    public System.Type ClrType => Type switch
+    {
+        "number" or "lookup" => typeof(int?),
+        "decimal" => typeof(decimal?),
+        "date" or "datetime" => typeof(DateTime?),
+        "bool" => typeof(bool?),
+        _ => typeof(string),
+    };
+
+    public bool IsText => ClrType == typeof(string);
+
+    /// <summary>SCRUM-35: an expression (ADR-0015, root <c>values</c>: the record's fields) the engine works out on every create and update; a posted value is replaced.</summary>
+    public string? Compute { get; init; }
+
+    /// <summary>SCRUM-1027: the settings record type a computed field reads as <c>settings.x</c> (its newest active row); null = the expression reads values only.</summary>
+    public string? ComputeSettings { get; init; }
+
+    /// <summary>SCRUM-35: the number pattern of a text field (<c>RSK-{jyyyy}-{seq:4}</c>) the engine fills on create when the value is empty; see <see cref="RecordNumbering"/>.</summary>
+    public string? Numbering { get; init; }
+
+    /// <summary>SCRUM-35: the total of child records this field keeps (null = an ordinary field); the engine writes it, see <see cref="RecordRollups"/>.</summary>
+    public RecordRollup? Rollup { get; init; }
+
+    /// <summary>The SQL Server column type; every field column allows null (a column added later has no value in the old rows; required is the handlers' rule).</summary>
+    public string SqlType => Type switch
+    {
+        "text" => MaxLength is { } n ? $"nvarchar({n})" : Multiline ? "nvarchar(max)" : "nvarchar(200)",
+        "number" or "lookup" => "int",
+        "decimal" => $"decimal({Precision},{Scale})",
+        "date" => "date",
+        "datetime" => "datetime2",
+        "bool" => "bit",
+        "user" => "nvarchar(256)",
+        "file" => "nvarchar(400)",
+        _ => "nvarchar(100)",   // choice, status
+    };
+}
+
+/// <summary>A record type as the engines use it: its key, table, fields, title field and who may read and write it.</summary>
+public sealed record RecordType(string Key, IReadOnlyList<RecordField> Fields, string? TitleField, string? ReadPermission, string? CreatePermission, string? EditPermission, string? DeletePermission,
+    IReadOnlyCollection<string>? ReadRoles, IReadOnlyCollection<string>? WriteRoles)
+{
+    public string Table => RecordSql.TableName(Key);
+
+    /// <summary>SCRUM-1005: the row access rules (null = the table-wide read and write roles only); see <see cref="RecordRowAccess"/>.</summary>
+    public IReadOnlyList<RowAccessRule>? RowAccess { get; init; }
+
+    /// <summary>SCRUM-1007: the save rules over values, settings and counts (null = none); see <see cref="RecordRules"/>.</summary>
+    public IReadOnlyList<RecordRule>? Rules { get; init; }
+
+    public RecordField? Field(string? name) => name is null ? null : Fields.FirstOrDefault(f => string.Equals(f.Name, name, StringComparison.Ordinal));
+
+    /// <summary>SCRUM-1003 (bilingual rule): the Persian twin of a text field: the text field <c>{name}Fa</c> next to the text field <c>{name}</c> (English). The record engines show the twin to a
+    /// Persian reader when it is not empty; a shipped row that fills one fills both.</summary>
+    public RecordField? Twin(string? name)
+        => name is null || name.EndsWith("Fa", StringComparison.Ordinal) || Field(name) is not { Type: "text" } || Field(name + "Fa") is not { Type: "text" } twin ? null : twin;
+
+    /// <summary>A name a definition may read: a field or a system column (by its camel-case name).</summary>
+    public bool Readable(string? name) => name is not null && (Field(name) is not null || RecordSql.SystemColumns.ContainsKey(name));
+}
+
+/// <summary>The <c>record-type</c> definition kind (ADR-0017): <c>{ "titleField": "name", "fields": [ { "name": "code", "type": "text", "maxLength": 30, "required": true, "unique": true, "title": { "fa", "en" } } ],
+/// "permissions": { "read", "create", "edit", "delete" }, "roles": { "read": [], "write": [] } }</c>.</summary>
+public sealed class RecordTypeKind : IDefinitionKind
+{
+    public const int MaxFields = 200;
+    public static readonly IReadOnlySet<string> FieldTypes = new HashSet<string>(StringComparer.Ordinal) { "text", "number", "decimal", "date", "datetime", "bool", "choice", "lookup", "user", "file", "status" };
+    private static readonly HashSet<string> FieldProperties = new(StringComparer.Ordinal) { "name", "type", "title", "description", "maxLength", "multiline", "precision", "scale", "required", "unique", "target", "list", "workflow", "default", "min", "max", "compute", "numbering", "rollup", "settings" };
+
+    public string Key => "record-type";
+
+    public IReadOnlyList<DefinitionFieldError> Validate(string payloadJson, DefinitionLimits limits)
+    {
+        var errors = new List<DefinitionFieldError>();
+        if (JsonNode.Parse(payloadJson) is not JsonObject root) return [new("", "wrong-type", "Def_Err_Type", "A record type is an object.")];
+        foreach (var p in root)
+            if (p.Key is not ("$schema" or "titleField" or "fields" or "permissions" or "roles" or "rowAccess" or "rules")) errors.Add(new("/" + p.Key, "unknown-property", "Def_Err_UnknownProperty", $"'{p.Key}' is not a property of a record type."));
+        if (root["fields"] is not JsonArray fields || fields.Count == 0) { errors.Add(new("/fields", "required", "Def_Err_Required", "A record type has at least one field.")); return errors; }
+        if (fields.Count > MaxFields) errors.Add(new("/fields", "too-many", "Def_Err_Range", $"A record type has at most {MaxFields} fields."));
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var model = Parse("record", root);
+        for (var i = 0; i < fields.Count; i++)
+        {
+            var at = $"/fields/{i}";
+            if (fields[i] is not JsonObject f) { errors.Add(new(at, "wrong-type", "Def_Err_Type", "A field is an object.")); continue; }
+            foreach (var p in f) if (!FieldProperties.Contains(p.Key)) errors.Add(new($"{at}/{p.Key}", "unknown-property", "Def_Err_UnknownProperty", $"'{p.Key}' is not a property of a field."));
+            var name = EntityJson.Str(f["name"]);
+            if (name is null || !RecordSql.FieldName.IsMatch(name)) errors.Add(new($"{at}/name", "invalid-name", "Def_Err_Key", "A field name starts with a small letter and has letters and digits only (at most 64)."));
+            else if (RecordSql.IsReserved(name)) errors.Add(new($"{at}/name", "reserved", "Def_Err_Key", $"'{name}' is a system column of every record type."));
+            else if (!names.Add(name)) errors.Add(new($"{at}/name", "duplicate", "Def_Err_Duplicate", $"The field '{name}' is declared twice (names are compared without case)."));
+            var type = EntityJson.Str(f["type"]);
+            if (type is null || !FieldTypes.Contains(type)) { errors.Add(new($"{at}/type", "unknown-type", "Def_Err_Type", $"type is one of: {string.Join(", ", FieldTypes)}.")); continue; }
+            DataSourceDefinitionKind.CheckLabel(f["title"], $"{at}/title", errors);
+            if (f["maxLength"] is { } ml && (type != "text" || !(ml is JsonValue mv && mv.TryGetValue<int>(out var n) && n is >= 1 and <= 4000))) errors.Add(new($"{at}/maxLength", "range", "Def_Err_Range", "maxLength is a whole number from 1 to 4000, for a text field."));
+            if (f["multiline"] is { } mlFlag && (type != "text" || !Bool(mlFlag).HasValue)) errors.Add(new($"{at}/multiline", "wrong-type", "Def_Err_Type", "multiline is true or false, for a text field."));
+            if (f["precision"] is not null || f["scale"] is not null)
+            {
+                var precision = Int(f["precision"]) ?? 18; var scale = Int(f["scale"]) ?? 2;
+                if (type != "decimal" || precision is < 1 or > 38 || scale < 0 || scale > precision) errors.Add(new($"{at}/precision", "range", "Def_Err_Range", "precision (1 to 38) and scale (0 to precision) are for a decimal field."));
+            }
+            foreach (var flag in new[] { "required", "unique" }) if (f[flag] is { } b && !Bool(b).HasValue) errors.Add(new($"{at}/{flag}", "wrong-type", "Def_Err_Type", $"{flag} is true or false."));
+            // SCRUM-1006: or a platform entity of the catalog, "entity:Department"
+            if (type == "lookup" && (EntityJson.Str(f["target"]) is not { } target || !(RecordSql.TypeKey.IsMatch(target) || RecordEntityLookups.EntityTarget.IsMatch(target)))) errors.Add(new($"{at}/target", "required", "Def_Err_Required", "A lookup field names the record type it points to, or entity:{Name} for a platform entity (target)."));
+            if (type != "lookup" && f["target"] is not null) errors.Add(new($"{at}/target", "wrong-type", "Def_Err_Type", "target is for a lookup field."));
+            if (type == "choice" && (EntityJson.Str(f["list"]) is not { } list || list.Length is 0 or > 80)) errors.Add(new($"{at}/list", "required", "Def_Err_Required", "A choice field names its value list (list)."));
+            if (type != "choice" && f["list"] is not null) errors.Add(new($"{at}/list", "wrong-type", "Def_Err_Type", "list is for a choice field."));
+            if (f["workflow"] is not null && (type != "status" || EntityJson.Str(f["workflow"]) is null)) errors.Add(new($"{at}/workflow", "wrong-type", "Def_Err_Type", "workflow is the key of a workflow, for a status field."));
+            // SCRUM-35: a computed field (an expression over values) and a numbered text field
+            if (f["compute"] is { } compute)
+            {
+                if (type is "lookup" or "file" or "status" or "user") errors.Add(new($"{at}/compute", "wrong-type", "Def_Err_Type", "compute is for a text, number, decimal, date, datetime, bool or choice field."));
+                else if (EntityJson.Str(compute) is not { } source || !ExpressionCompiler.TryCompile(source, out _, out _, RecordComputed.Roots)) errors.Add(new($"{at}/compute", "invalid-expression", "Def_Err_Type", $"compute is an expression over values and settings: {(EntityJson.Str(compute) is null ? "a text" : "it does not compile")}."));
+                else if (source.Contains("settings.", StringComparison.Ordinal) && f["settings"] is null) errors.Add(new($"{at}/settings", "required", "Def_Err_Required", "The computed field reads settings, so it names the settings record type (settings)."));
+            }
+            // SCRUM-1027: the settings record type of a computed field
+            if (f["settings"] is { } fieldSettings && (f["compute"] is null || EntityJson.Str(fieldSettings) is not { } settingsKey || !RecordSql.TypeKey.IsMatch(settingsKey)))
+                errors.Add(new($"{at}/settings", "wrong-type", "Def_Err_Type", "settings is the key of the settings record type, for a computed field."));
+            if (f["numbering"] is { } numbering)
+            {
+                if (type != "text" || EntityJson.Str(numbering) is not { } pattern || !RecordNumbering.Pattern.IsMatch(pattern)) errors.Add(new($"{at}/numbering", "invalid-pattern", "Def_Err_Pattern", "numbering is for a text field: fixed letters, digits and - / . _ with {yyyy} {jyyyy} {mm} {jmm}, ending with {seq:N} (N 1 to 9)."));
+                else if (f["compute"] is not null) errors.Add(new($"{at}/numbering", "overlap", "Def_Err_Overlap", "A field is computed or numbered, not both."));
+            }
+            RecordRollups.Validate(f, type, at, errors);   // SCRUM-35
+            foreach (var bound in new[] { "min", "max" })
+                if (f[bound] is { } b && (type is not ("number" or "decimal") || !(b is JsonValue bv && bv.TryGetValue<decimal>(out _)))) errors.Add(new($"{at}/{bound}", "wrong-type", "Def_Err_Type", $"{bound} is a number, for a number or decimal field."));
+            if (f["default"] is { } d && name is not null && model.Field(name) is { } parsed && d is JsonValue dv && dv.GetValueKind() != JsonValueKind.Null
+                && (EntityJson.Str(d) is not ("$now" or "$utcnow" or "$user")) && EntityJson.Convert(parsed.ClrType, d) is EntityJson.NotConvertible)
+                errors.Add(new($"{at}/default", "wrong-type", "Def_Err_Type", "The default does not fit the type of the field."));
+        }
+        // SCRUM-1003 (bilingual rule): a Persian text field {x}Fa has its English text field {x}, so every user-visible text of a record exists in fa and en
+        for (var i = 0; i < fields.Count; i++)
+            if (fields[i] is JsonObject tw && EntityJson.Str(tw["name"]) is { Length: > 2 } twinName && twinName.EndsWith("Fa", StringComparison.Ordinal) && EntityJson.Str(tw["type"]) == "text"
+                && !fields.OfType<JsonObject>().Any(o => EntityJson.Str(o["name"]) == twinName[..^2] && EntityJson.Str(o["type"]) == "text"))
+                errors.Add(new($"/fields/{i}/name", "missing-translation", "Def_Err_Translation", $"'{twinName}' is the Persian twin of the text field '{twinName[..^2]}', which is missing."));
+        RecordRowAccess.Validate(root["rowAccess"], model, errors);   // SCRUM-1005
+        RecordRules.Validate(root["rules"], model, errors);   // SCRUM-1007
+        if (root["titleField"] is { } tf && (EntityJson.Str(tf) is not { } title || !names.Contains(title))) errors.Add(new("/titleField", "unknown-field", "Def_Err_UnknownField", "titleField is one of the fields."));
+        if (root["permissions"] is { } perms)
+        {
+            if (perms is not JsonObject po) errors.Add(new("/permissions", "wrong-type", "Def_Err_Type", "permissions is an object { read, create, edit, delete }."));
+            else foreach (var p in po)
+                if (p.Key is not ("read" or "create" or "edit" or "delete") || EntityJson.Str(p.Value) is not { } perm || !RecordSql.Permission.IsMatch(perm))
+                    errors.Add(new($"/permissions/{p.Key}", "wrong-permission", "Def_Err_Type", "read, create, edit and delete each name a permission Module.Action."));
+        }
+        if (root["roles"] is { } roles)
+        {
+            if (roles is not JsonObject ro) errors.Add(new("/roles", "wrong-type", "Def_Err_Type", "roles is an object { read: [], write: [] }."));
+            else foreach (var r in ro)
+                if (r.Key is not ("read" or "write") || r.Value is not JsonArray list || list.Any(x => string.IsNullOrWhiteSpace(EntityJson.Str(x))))
+                    errors.Add(new($"/roles/{r.Key}", "wrong-type", "Def_Err_Type", "roles.read and roles.write are lists of role names."));
+        }
+        return errors;
+    }
+
+    public IReadOnlyList<DefinitionRef> References(string payloadJson)
+    {
+        if (JsonNode.Parse(payloadJson) is not JsonObject root || root["fields"] is not JsonArray fields) return [];
+        var refs = new List<DefinitionRef>();
+        foreach (var f in fields.OfType<JsonObject>())
+        {
+            if (EntityJson.Str(f["target"]) is { } target && RecordEntityLookups.EntityName(target) is null) refs.Add(new("record-type", target, "lookup"));
+            if (EntityJson.Str(f["workflow"]) is { } workflow) refs.Add(new("workflow", workflow, "status"));
+            if (EntityJson.Str(f["list"]) is { } list) refs.Add(new("reference-data", list, "choice"));
+        }
+        return refs.Distinct().ToList();
+    }
+
+    /// <summary>The record type of a valid payload.</summary>
+    public static RecordType Parse(string key, string payloadJson) => Parse(key, JsonNode.Parse(payloadJson) as JsonObject ?? []);
+
+    private static RecordType Parse(string key, JsonObject root)
+    {
+        var fields = (root["fields"] as JsonArray ?? []).OfType<JsonObject>().Where(f => EntityJson.Str(f["name"]) is not null && EntityJson.Str(f["type"]) is not null).Select(f => new RecordField(
+            EntityJson.Str(f["name"])!, EntityJson.Str(f["type"])!, Int(f["maxLength"]), Bool(f["multiline"]) ?? false, Int(f["precision"]) ?? 18, Int(f["scale"]) ?? 2,
+            Bool(f["required"]) ?? false, Bool(f["unique"]) ?? false, EntityJson.Str(f["target"]), EntityJson.Str(f["list"]), EntityJson.Str(f["workflow"]), f["default"]?.DeepClone(),
+            Dec(f["min"]), Dec(f["max"])) { Compute = EntityJson.Str(f["compute"]), ComputeSettings = EntityJson.Str(f["settings"]), Numbering = EntityJson.Str(f["numbering"]), Rollup = RecordRollups.Parse(f["rollup"]) }).ToList();
+        var perms = root["permissions"] as JsonObject;
+        var roles = root["roles"] as JsonObject;
+        IReadOnlyCollection<string>? Roles(string k) => roles?[k] is JsonArray a ? a.Select(EntityJson.Str).OfType<string>().ToList() : null;
+        return new RecordType(key, fields, EntityJson.Str(root["titleField"]), EntityJson.Str(perms?["read"]), EntityJson.Str(perms?["create"]), EntityJson.Str(perms?["edit"]), EntityJson.Str(perms?["delete"]), Roles("read"), Roles("write"))
+            { RowAccess = RecordRowAccess.Parse(root["rowAccess"]), Rules = RecordRules.Parse(root["rules"]) };
+    }
+
+    private static bool? Bool(JsonNode? n) => n is JsonValue v && v.TryGetValue<bool>(out var b) ? b : null;
+    private static int? Int(JsonNode? n) => n is JsonValue v && v.TryGetValue<int>(out var i) ? i : null;
+    private static decimal? Dec(JsonNode? n) => n is JsonValue v && v.TryGetValue<decimal>(out var d) ? d : null;
+}
+
+/// <summary>
+/// SCRUM-35: computed fields of a record type: expressions (ADR-0015) over <c>values</c>, the record's fields as the deny rules see them (dates as ISO text, numbers), and (SCRUM-1027)
+/// <c>settings</c>, the newest active row of the settings record type the field names (<c>"settings": "x-settings"</c>); while that row is missing the field is left empty.
+/// </summary>
+public static class RecordComputed
+{
+    public static readonly IReadOnlyCollection<string> Roots = ["values", "settings"];
+
+    /// <summary>Works out the computed fields of <paramref name="type"/> in declaration order (a later one sees the earlier results) into <paramref name="row"/>; the name of the first field whose result does not fit, else null.
+    /// <paramref name="settings"/> holds the settings rows by record type key (<see cref="RecordRules.SettingsAsync"/>).</summary>
+    public static string? Apply(RecordType type, Dictionary<string, object?> row, string? userName, DateTime now, IReadOnlyDictionary<string, IReadOnlyDictionary<string, object?>>? settings = null)
+    {
+        foreach (var field in type.Fields.Where(f => f.Compute is not null))
+        {
+            object? result;
+            IReadOnlyDictionary<string, object?>? settingsRow = null;
+            if (field.ComputeSettings is { } settingsKey && (settings is null || !settings.TryGetValue(settingsKey, out settingsRow))) { row[field.Name] = null; continue; }
+            try
+            {
+                var values = row.ToDictionary(r => r.Key, r => r.Value is DateTime d ? (object?)d.ToString("s", CultureInfo.InvariantCulture) : r.Value, StringComparer.Ordinal);
+                result = ExpressionCompiler.Compile(field.Compute!, Roots).Evaluate(new ExpressionContext(new Dictionary<string, object?>
+                    { ["values"] = values, ["settings"] = settingsRow is null ? new Dictionary<string, object?>() : RecordRules.Shown(settingsRow) }, now));
+            }
+            catch (ExpressionException) { return field.Name; }
+            var text = result switch
+            {
+                null => null,
+                double n => n.ToString("R", CultureInfo.InvariantCulture),
+                bool b => b ? "true" : "false",
+                string s => s,
+                _ => null,
+            };
+            var value = RecordValues.Convert(field, text, userName);
+            if (value is EntityJson.NotConvertible) return field.Name;
+            row[field.Name] = value;
+        }
+        return null;
+    }
+}
+
+/// <summary>
+/// SCRUM-35: number patterns of text fields. A pattern is fixed text (letters, digits, <c>- / . _</c>) with the date parts <c>{yyyy}</c> <c>{mm}</c> (Gregorian) and <c>{jyyyy}</c> <c>{jmm}</c> (Jalali), ending with
+/// <c>{seq:N}</c>: the next number among the rows that share the same prefix (so <c>{jyyyy}</c> restarts every Jalali year), at least N digits. The record engine works the number out inside the insert,
+/// under an update lock, so two users never get the same number.
+/// </summary>
+public static class RecordNumbering
+{
+    public static readonly Regex Pattern = new(@"^([A-Za-z0-9/._-]|\{(yyyy|mm|jyyyy|jmm)\})*\{seq:[1-9]\}$", RegexOptions.Compiled);
+    private static readonly System.Globalization.PersianCalendar Jalali = new();
+
+    /// <summary>The prefix of a pattern on <paramref name="now"/> (everything before {seq:N}).</summary>
+    public static string Prefix(string pattern, DateTime now)
+        => pattern[..pattern.LastIndexOf("{seq:", StringComparison.Ordinal)]
+            .Replace("{yyyy}", now.Year.ToString("0000", CultureInfo.InvariantCulture), StringComparison.Ordinal)
+            .Replace("{mm}", now.Month.ToString("00", CultureInfo.InvariantCulture), StringComparison.Ordinal)
+            .Replace("{jyyyy}", Jalali.GetYear(now).ToString("0000", CultureInfo.InvariantCulture), StringComparison.Ordinal)
+            .Replace("{jmm}", Jalali.GetMonth(now).ToString("00", CultureInfo.InvariantCulture), StringComparison.Ordinal);
+
+    /// <summary>The least number of digits of the sequence.</summary>
+    public static int Width(string pattern) => pattern[^2] - '0';
+
+    /// <summary>The SQL expression of the next number (prefix in parameter <paramref name="prefixParam"/>), read under an update lock; used inside the INSERT of record.create.</summary>
+    public static string NextSql(RecordType type, RecordField field, string prefixParam, int prefixLength)
+    {
+        var column = RecordSql.Column(type, field.Name);
+        var seq = $"CAST((SELECT ISNULL(MAX(TRY_CONVERT(bigint, SUBSTRING({column}, {prefixLength + 1}, 18))), 0) + 1 FROM {RecordSql.Quoted(type.Key)} WITH (UPDLOCK, HOLDLOCK) WHERE LEFT({column}, {prefixLength}) = {prefixParam} AND LEN({column}) > {prefixLength}) AS nvarchar(20))";
+        var width = Width(field.Numbering!);
+        return $"{prefixParam} + RIGHT(REPLICATE(N'0', {width}) + {seq}, CASE WHEN LEN({seq}) > {width} THEN LEN({seq}) ELSE {width} END)";
+    }
+}
+
+/// <summary>The SQL of the record engine (SQL Server). Every identifier comes from a validated record type and is bracket-quoted; every value is a parameter.</summary>
+public static class RecordSql
+{
+    public const string Schema = "mod";
+    public static readonly Regex TypeKey = new("^[a-z][a-z0-9]*(-[a-z0-9]+)*$", RegexOptions.Compiled);
+    public static readonly Regex FieldName = new("^[a-z][A-Za-z0-9]{0,63}$", RegexOptions.Compiled);
+    public static readonly Regex Permission = new("^[A-Za-z][A-Za-z0-9]*(\\.[A-Za-z][A-Za-z0-9]*)+$", RegexOptions.Compiled);
+
+    /// <summary>The system columns of every record table, by the camel-case name a definition uses.</summary>
+    public static readonly IReadOnlyDictionary<string, string> SystemColumns = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        ["id"] = "Id", ["recordKey"] = "RecordKey", ["isActive"] = "IsActive", ["createdAtUtc"] = "CreatedAtUtc", ["createdBy"] = "CreatedBy", ["updatedAtUtc"] = "UpdatedAtUtc", ["updatedBy"] = "UpdatedBy",
+    };
+
+    public static bool IsReserved(string name) => SystemColumns.Keys.Any(k => string.Equals(k, name, StringComparison.OrdinalIgnoreCase)) || string.Equals(name, "rowVersion", StringComparison.OrdinalIgnoreCase);
+
+    public static string TableName(string key)
+    {
+        if (!TypeKey.IsMatch(key) || key.Length > 100) throw new ArgumentException($"'{key}' is not a record type key.", nameof(key));
+        return key.Replace('-', '_');
+    }
+
+    public static string Quoted(string key) => $"[{Schema}].[{TableName(key)}]";
+
+    /// <summary>The column of a name a definition uses: a field keeps its name, a system column its Pascal-case name; anything else is refused.</summary>
+    public static string Column(RecordType type, string name)
+    {
+        if (SystemColumns.TryGetValue(name, out var system)) return $"[{system}]";
+        if (type.Field(name) is not null && FieldName.IsMatch(name)) return $"[{name}]";
+        throw new ArgumentException($"'{name}' is not a field of {type.Key}.", nameof(name));
+    }
+
+    public static string EnsureSchema => $"IF SCHEMA_ID(N'{Schema}') IS NULL EXEC(N'CREATE SCHEMA [{Schema}]');";
+
+    public static string CreateTable(RecordType type)
+    {
+        var sb = new StringBuilder();
+        sb.Append("CREATE TABLE ").Append(Quoted(type.Key)).Append(" (")
+          .Append("[Id] int IDENTITY(1,1) NOT NULL CONSTRAINT [PK_").Append(TableName(type.Key)).Append("] PRIMARY KEY, ")
+          .Append("[RecordKey] nvarchar(100) NULL, [IsActive] bit NOT NULL CONSTRAINT [DF_").Append(TableName(type.Key)).Append("_IsActive] DEFAULT (1), ")
+          .Append("[CreatedAtUtc] datetime2 NOT NULL CONSTRAINT [DF_").Append(TableName(type.Key)).Append("_CreatedAtUtc] DEFAULT (SYSUTCDATETIME()), [CreatedBy] nvarchar(256) NULL, ")
+          .Append("[UpdatedAtUtc] datetime2 NULL, [UpdatedBy] nvarchar(256) NULL, [RowVersion] rowversion NOT NULL");
+        foreach (var f in type.Fields) sb.Append(", [").Append(f.Name).Append("] ").Append(f.SqlType).Append(" NULL");
+        sb.Append(");");
+        return sb.ToString();
+    }
+
+    /// <summary>A shipped row is found again by its stable key: unique where it is set.</summary>
+    public static string CreateRecordKeyIndex(RecordType type)
+        => $"CREATE UNIQUE INDEX [UX_{TableName(type.Key)}_RecordKey] ON {Quoted(type.Key)} ([RecordKey]) WHERE [RecordKey] IS NOT NULL;";
+
+    public static string AddColumn(RecordType type, RecordField field) => $"ALTER TABLE {Quoted(type.Key)} ADD [{field.Name}] {field.SqlType} NULL;";
+
+    public const string TableExists = "SELECT CASE WHEN OBJECT_ID(@table, N'U') IS NULL THEN 0 ELSE 1 END;";
+
+    /// <summary>The columns of a table with their declared type as the record engine writes it (nvarchar(200), decimal(18,2), int ...).</summary>
+    public const string Columns = """
+        SELECT c.name, t.name, c.max_length, c.precision, c.scale FROM sys.columns c JOIN sys.types t ON t.user_type_id = c.user_type_id WHERE c.object_id = OBJECT_ID(@table, N'U');
+        """;
+
+    /// <summary>The declared type of an existing column in the same words as <see cref="RecordField.SqlType"/>.</summary>
+    public static string Declared(string type, int maxLength, int precision, int scale) => type switch
+    {
+        "nvarchar" => maxLength == -1 ? "nvarchar(max)" : $"nvarchar({maxLength / 2})",
+        "decimal" or "numeric" => $"decimal({precision},{scale})",
+        _ => type,
+    };
+
+    /// <summary>The ESCAPE form of a LIKE pattern: the user's text is a literal, never a wildcard.</summary>
+    public static string Like(string text, bool start, bool end)
+        => (start ? "%" : "") + text.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_").Replace("[", "\\[") + (end ? "%" : "");
+}
+
+/// <summary>The record types of the database (published definitions), read through the definition store (cached there and refreshed by its stamp).</summary>
+public sealed class RecordTypeRegistry(IDefinitionStore store)
+{
+    public async Task<RecordType?> GetAsync(string? key, CancellationToken ct)
+    {
+        if (key is null || !RecordSql.TypeKey.IsMatch(key)) return null;
+        var published = await store.GetPublishedAsync("record-type", key, "core", ct);
+        return published is null ? null : RecordTypeKind.Parse(key, published.PayloadJson);
+    }
+
+    public async Task<IReadOnlyList<RecordType>> AllAsync(CancellationToken ct)
+        => (await store.ListPublishedAsync("record-type", "core", ct)).Where(d => RecordSql.TypeKey.IsMatch(d.Key)).Select(d => RecordTypeKind.Parse(d.Key, d.PayloadJson)).ToList();
+}
+
+/// <summary>Value conversion and checks shared by the record providers and handlers.</summary>
+public static class RecordValues
+{
+    /// <summary>The value of <paramref name="text"/> for a field; false when it does not fit (type, size or range).</summary>
+    public static bool TryConvert(RecordField field, string? text, string? userName, out object? value)
+    {
+        value = Convert(field, text, userName);
+        if (value is not EntityJson.NotConvertible) return true;
+        value = null;
+        return false;
+    }
+
+    /// <summary>A posted value or a default converted for a field: null for empty, <see cref="EntityJson.NotConvertible"/> when it does not fit or breaks the field's limits.</summary>
+    public static object? Convert(RecordField field, string? text, string? userName)
+    {
+        if (text is "$user") return field.IsText ? userName : new EntityJson.NotConvertible();
+        if (field.Type == "date" && text is "$now" or "$utcnow") return DateTime.Today;
+        var value = EntityJson.Convert(field.ClrType, text);
+        if (value is EntityJson.NotConvertible) return value;
+        if (value is string s)
+        {
+            var max = field.Type switch { "text" => field.MaxLength ?? (field.Multiline ? int.MaxValue : 200), "user" => 256, "file" => 400, _ => 100 };
+            if (s.Length > max) return new EntityJson.NotConvertible();
+        }
+        if (value is int or decimal)
+        {
+            var n = System.Convert.ToDecimal(value, CultureInfo.InvariantCulture);
+            if (field.Min is { } min && n < min || field.Max is { } mx && n > mx) return new EntityJson.NotConvertible();
+        }
+        return value;
+    }
+
+    public static object? Default(RecordField field, JsonNode? node, string? userName)
+        => node is null ? null : Convert(field, EntityJson.Str(node) ?? node.ToJsonString(), userName);
+
+    public static object? Shown(object? v) => v switch { DBNull or null => null, DateTime d => d.ToString("s", CultureInfo.InvariantCulture), byte[] => null, _ => v };
+}

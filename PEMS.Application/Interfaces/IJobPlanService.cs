@@ -14,20 +14,19 @@ public interface IJobPlanService
 
     Task<JobPlanDetailDto?> GetDetailsAsync(int jobPlanId);
 
+    /// <summary>SCRUM-818: the saved values of one job plan for its edit form (one row, or none); the form definition names it as its load operation.</summary>
+    [PEMS.Application.Common.PemsOperation("JobPlan", "One", "JobPlan.Edit")]
+    Task<List<JobPlanFormRowDto>> GetFormRowAsync(int jobPlanId);
+
+    [PEMS.Application.Common.PemsOperation("JobPlan", "Create", "JobPlan.Create")]
+
     Task<(bool Success, string? Error, int? Id)> CreateAsync(
         string title, string? scope, decimal? estimatedDurationHours, string? safetyRequirements, string? currentUserName,
         int? equipmentClassId = null, bool permitRequired = false, bool lotoRequired = false);
 
+    [PEMS.Application.Common.PemsOperation("JobPlan", "Update", "JobPlan.Edit")]
+
     Task<(bool Success, string? Error)> UpdateAsync(
         int jobPlanId, string title, string? scope, decimal? estimatedDurationHours, string? safetyRequirements, string? currentUserName,
         int? equipmentClassId = null, bool permitRequired = false, bool lotoRequired = false);
-
-    Task<(bool Success, string? Error)> AddTaskAsync(int jobPlanId, int taskNumber, string title, string? description, int? estimatedDurationMinutes);
-    Task RemoveTaskAsync(int maintenanceTaskId);
-
-    Task<(bool Success, string? Error)> AddRequiredSkillAsync(int jobPlanId, int skillId, string? minimumProficiencyLevel, decimal? plannedHours);
-    Task RemoveRequiredSkillAsync(int jobPlanRequiredSkillId);
-
-    Task<(bool Success, string? Error)> AddRequiredMaterialAsync(int jobPlanId, int materialItemId, decimal requiredQuantity);
-    Task RemoveRequiredMaterialAsync(int jobPlanRequiredMaterialId);
 }

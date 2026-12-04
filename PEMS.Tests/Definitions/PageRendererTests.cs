@@ -1,0 +1,280 @@
+using System.Globalization;
+using System.Text.Json.Nodes;
+using Microsoft.Extensions.DependencyInjection;
+using PEMS.Application.Definitions;
+using PEMS.Persistence.Definitions;
+using PEMS.UI.Manifest;
+using PEMS.UI.Rendering;
+using PEMS.Tests.TestSupport;
+using PEMS.Web.Controllers;
+using PEMS.Web.Definitions;
+
+namespace PEMS.Tests.Definitions;
+
+/// <summary>SCRUM-438: a page definition is rendered through its layout definition and the component registry; visible expressions decide, a problem hides the part and never breaks the page.</summary>
+public sealed class PageRendererTests : IDisposable
+{
+    private readonly FileDefinitionStore _files;
+    private readonly PageRenderer _renderer;
+
+    public PageRendererTests()
+    {
+        var provider = PEMS.UI.ServiceCollectionExtensions.AddPemsUi(new ServiceCollection()).BuildServiceProvider().CreateScope().ServiceProvider;
+        var registry = provider.GetRequiredService<IPemsComponentRegistry>();
+        var catalog = provider.GetRequiredService<ComponentManifestCatalog>();
+        var kinds = ShippedKinds.Build(registry, catalog);
+        _files = new FileDefinitionStore(kinds, new DefinitionLimits(), new DefinitionFileOptions { Folder = Path.Combine(AppContext.BaseDirectory, "definitions-system"), Watch = false }, FilesOwnership.For(kinds));
+        _renderer = new PageRenderer(provider.GetRequiredService<IPemsComponentRenderer>(), catalog, _files);
+    }
+
+    public void Dispose() => _files.Dispose();
+
+    private static readonly CultureInfo Fa = new("fa");
+    private static readonly CultureInfo En = new("en");
+
+    private static string Alert(string id, string en, string fa, string? visible = null, string extra = "")
+        => "{\"id\":\"" + id + "\"," + (visible is null ? "" : "\"visible\":" + System.Text.Json.JsonSerializer.Serialize(visible) + ",")
+           + "\"component\":\"alert\",\"options\":{\"title\":{\"en\":\"" + en + "\",\"fa\":\"" + fa + "\"},\"tone\":\"info\"" + extra + "}}";
+
+    private static ResolvedDefinition Page(string regions, string layout = "list-page", string? titleJson = "{\"fa\":\"فهرست\",\"en\":\"List\"}")
+        => new(new PublishedDefinition("page", "demo", "core", 1, "", "h", titleJson), JsonNode.Parse("{\"layout\":\"" + layout + "\",\"regions\":" + regions + "}")!);
+
+    private static PipelineRequest Request(params string[] roles) => new("page", "demo", "core", "fa", roles, "hamid");
+
+    [Fact]
+    public async Task Regions_are_written_in_the_order_of_the_layout_inside_its_containers_whatever_the_order_in_the_page()
+    {
+        var page = Page("{\"content\":[" + Alert("a", "First", "اول") + "," + Alert("b", "Second", "دوم") + "],\"header\":[" + Alert("h", "Head", "سر") + "]}");
+        var result = await _renderer.RenderAsync(page, Request(), En);
+        Assert.Empty(result.Problems);
+        Assert.StartsWith("<div class=\"lp-page\">", result.Html);
+        Assert.Contains("<section class=\"lp-panel\">", result.Html);
+        Assert.True(result.Html.IndexOf("Head", StringComparison.Ordinal) < result.Html.IndexOf("First", StringComparison.Ordinal));
+        Assert.True(result.Html.IndexOf("First", StringComparison.Ordinal) < result.Html.IndexOf("Second", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task The_texts_of_the_definition_and_the_title_follow_the_language_of_the_request()
+    {
+        var page = Page("{\"content\":[" + Alert("a", "Hello", "سلام") + "]}");
+        var en = await _renderer.RenderAsync(page, Request(), En);
+        var fa = await _renderer.RenderAsync(page, Request(), Fa);
+        Assert.Contains("Hello", en.Html);
+        Assert.DoesNotContain("سلام", System.Net.WebUtility.HtmlDecode(en.Html));
+        Assert.Contains("سلام", System.Net.WebUtility.HtmlDecode(fa.Html));   // the markup may write Persian letters as character references
+        Assert.Equal(("List", "فهرست"), (en.Title, fa.Title));
+        Assert.Null(PageRenderer.TitleOf(null, En));
+        Assert.Equal("فهرست", PageRenderer.TitleOf("{\"fa\":\"فهرست\"}", new CultureInfo("de")));   // no German: Persian, then English
+    }
+
+    [Fact]
+    public async Task A_visible_expression_decides_with_the_user_the_request_and_the_values_of_the_page()
+    {
+        var page = Page("{\"content\":["
+            + Alert("admin", "OnlyAdmin", "x", visible: "'Admin' in user.roles") + ","
+            + Alert("fa", "OnlyFa", "x", visible: "request.culture == 'fa'") + ","
+            + Alert("never", "Never", "x", visible: "false") + ","
+            + Alert("always", "Always", "x") + "]}");
+        var admin = await _renderer.RenderAsync(page, Request("Admin"), En);
+        var other = await _renderer.RenderAsync(page, Request("Viewer"), En);
+        Assert.Contains("OnlyAdmin", admin.Html);
+        Assert.DoesNotContain("OnlyAdmin", other.Html);
+        Assert.Contains("OnlyFa", other.Html);          // the request says fa
+        Assert.DoesNotContain("Never", admin.Html);
+        Assert.Contains("Always", other.Html);
+
+        page.Hydrated["flag"] = true;
+        var valued = Page("{\"content\":[" + Alert("v", "Valued", "x", visible: "values.flag") + "]}");
+        valued.Hydrated["flag"] = true;
+        Assert.Contains("Valued", (await _renderer.RenderAsync(valued, Request(), En)).Html);
+    }
+
+    [Fact]
+    public async Task A_broken_instance_is_hidden_and_reported_and_the_rest_of_the_page_still_renders()
+    {
+        var page = Page("{\"content\":["
+            + Alert("typeerr", "TypeErr", "x", visible: "values.n + 'a'") + ","
+            + Alert("badopt", "BadOption", "x", extra: ",\"nonsense\":1") + ","
+            + Alert("good", "Good", "x") + "]}");
+        page.Hydrated["n"] = 5d;
+        var result = await _renderer.RenderAsync(page, Request(), En);
+        Assert.Contains("Good", result.Html);
+        Assert.DoesNotContain("TypeErr", result.Html);
+        Assert.DoesNotContain("BadOption", result.Html);
+        Assert.Contains(result.Problems, p => p.Contains("typeerr") && p.Contains("type"));
+        Assert.Contains(result.Problems, p => p.Contains("badopt"));
+    }
+
+    [Fact]
+    public async Task Unknown_regions_empty_required_regions_and_a_missing_layout_are_reported()
+    {
+        var withUnknown = await _renderer.RenderAsync(Page("{\"nowhere\":[" + Alert("a", "A", "x") + "],\"content\":[" + Alert("b", "B", "x") + "]}"), Request(), En);
+        Assert.Contains(withUnknown.Problems, p => p.Contains("\"nowhere\""));
+        Assert.Contains("B", withUnknown.Html);
+
+        var emptyRequired = await _renderer.RenderAsync(Page("{\"header\":[" + Alert("h", "H", "x") + "]}"), Request(), En);
+        Assert.Contains(emptyRequired.Problems, p => p.Contains("required region \"content\""));
+
+        var missing = await _renderer.RenderAsync(Page("{}", layout: "no-such-layout"), Request(), En);
+        Assert.Equal("", missing.Html);
+        Assert.Contains(missing.Problems, p => p.Contains("no-such-layout"));
+    }
+
+    [Fact]
+    public async Task A_tab_marked_default_opens_first_and_without_one_the_first_tab_opens()
+    {
+        string Tabs(string extra) => "{\"content\":["
+            + "{\"id\":\"t1\",\"component\":\"alert\",\"tab\":{\"key\":\"overview\",\"label\":{\"en\":\"Overview\",\"fa\":\"o\"}},\"options\":{\"message\":{\"en\":\"A\",\"fa\":\"A\"}}},"
+            + "{\"id\":\"t2\",\"component\":\"alert\",\"tab\":{\"key\":\"workflow\",\"label\":{\"en\":\"Workflow\",\"fa\":\"w\"}" + extra + "},\"options\":{\"message\":{\"en\":\"B\",\"fa\":\"B\"}}}"
+            + "]}";
+        var marked = await _renderer.RenderAsync(Page(Tabs(",\"default\":true")), Request(), En);
+        Assert.Empty(marked.Problems);
+        Assert.Matches("data-tab-key=\"workflow\" aria-controls=\"[^\"]+\" aria-selected=\"true\"", marked.Html);
+        Assert.Matches("data-tab-key=\"overview\" aria-controls=\"[^\"]+\" aria-selected=\"false\"", marked.Html);
+        var plain = await _renderer.RenderAsync(Page(Tabs("")), Request(), En);
+        Assert.Matches("data-tab-key=\"overview\" aria-controls=\"[^\"]+\" aria-selected=\"true\"", plain.Html);
+    }
+
+    [Fact]
+    public async Task Parts_with_col_share_a_registered_row_a_new_row_starts_on_request_and_a_card_frames_a_part_with_its_heading()
+    {
+        // SCRUM-944 (R6): the baseline reports laid KPI tiles and charts out in rows of columns, each chart in a card with a small heading
+        string Col(string id, string col, string extra = "") => Alert(id, id + "-en", id + "-fa")[..^1] + ",\"col\":" + col + extra + "}";   // only the instance's closing brace (TrimEnd took the options' one too)
+        var page = Page("{\"content\":["
+            + Alert("top", "Top", "بالا") + ","
+            + Col("a", "{\"sm\":6,\"md\":2}") + ","
+            + Col("b", "{\"lg\":8}") + ","
+            + Col("c", "{\"lg\":4}", ",\"row\":\"new\",\"card\":{\"title\":{\"en\":\"By Priority\",\"fa\":\"بر اساس اولویت\"}}") + ","
+            + Col("gone", "{\"lg\":4}", ",\"visible\":\"false\"")
+            + "]}");
+        var en = await _renderer.RenderAsync(page, Request(), En);
+        Assert.Empty(en.Problems);
+        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(en.Html, "class=\"row g-3 mb-3\"").Count);   // a, b in one row; c starts the second
+        Assert.Contains("class=\"col-sm-6 col-md-2\"", en.Html);
+        Assert.Contains("class=\"col-lg-8\"", en.Html);
+        Assert.Equal(1, System.Text.RegularExpressions.Regex.Matches(en.Html, "class=\"col-lg-4\"").Count);       // the hidden part leaves no empty column
+        Assert.True(en.Html.IndexOf("Top", StringComparison.Ordinal) < en.Html.IndexOf("class=\"row g-3", StringComparison.Ordinal));
+        Assert.Contains("<h6 class=\"mb-3\">By Priority</h6>", en.Html);
+        Assert.Contains("class=\"content-card\"", en.Html);
+        Assert.Contains("<h6 class=\"mb-3\">بر اساس اولویت</h6>", (await _renderer.RenderAsync(page, Request(), Fa)).Html);
+
+        var plain = await _renderer.RenderAsync(Page("{\"content\":[" + Alert("x", "X", "ایکس") + "]}"), Request(), En);
+        Assert.DoesNotContain("class=\"row", plain.Html);                                                             // without col nothing changes
+        Assert.DoesNotContain("content-card", plain.Html);
+    }
+
+    [Fact]
+    public async Task Tabbed_instances_in_a_region_render_as_a_pems_tabs_group()
+    {
+        var page = Page("{\"content\":["
+            + Alert("head", "Header", "top") + ","
+            + "{\"id\":\"t1\",\"component\":\"alert\",\"tab\":{\"key\":\"files\",\"label\":{\"en\":\"Files\",\"fa\":\"فایل‌ها\"}},\"options\":{\"title\":{\"en\":\"F\",\"fa\":\"ف\"},\"message\":{\"en\":\"FileBody\",\"fa\":\"متن فایل\"}}},"
+            + "{\"id\":\"t2\",\"component\":\"alert\",\"tab\":{\"key\":\"revs\",\"label\":{\"en\":\"Revisions\",\"fa\":\"ویرایش‌ها\"}},\"options\":{\"title\":{\"en\":\"R\",\"fa\":\"و\"},\"message\":{\"en\":\"RevBody\",\"fa\":\"متن ویرایش\"}}}"
+            + "]}");
+        var en = await _renderer.RenderAsync(page, Request(), En);
+        Assert.Empty(en.Problems);
+        Assert.Contains("data-pems-tabs", en.Html);
+        Assert.Contains("role=\"tablist\"", en.Html);
+        Assert.Contains(">Files</button>", en.Html);
+        Assert.Contains(">Revisions</button>", en.Html);
+        Assert.Contains("FileBody", en.Html);
+        Assert.Contains("RevBody", en.Html);
+        Assert.Contains("region-tabs-content-panel-revs\" class=\"pems-tabs__panel\" aria-labelledby=\"region-tabs-content-tab-revs\" hidden>", en.Html);
+
+        var fa = await _renderer.RenderAsync(page, Request(), Fa);
+        Assert.Contains(">فایل‌ها</button>", fa.Html);
+        Assert.Contains(">ویرایش‌ها</button>", fa.Html);
+    }
+
+    [Fact]
+    public async Task A_tab_group_has_the_baseline_look_and_no_counters_unless_a_tab_asks_for_them()
+    {
+        // SCRUM-938, Typed Baseline: the SCRUM-846 tab restyle is tab.variant "minimal" (SCRUM-1024) and the live counter badge is tab.showCount true (F-03)
+        string Tabs(string first, string second) => "{\"content\":["
+            + "{\"id\":\"t1\",\"component\":\"alert\",\"tab\":{\"key\":\"files\",\"label\":\"Files\"" + first + "},\"options\":{\"message\":\"A\"}},"
+            + "{\"id\":\"t2\",\"component\":\"alert\",\"tab\":{\"key\":\"revs\",\"label\":\"Revisions\"" + second + "},\"options\":{\"message\":\"B\"}}"
+            + "]}";
+        var plain = await _renderer.RenderAsync(Page(Tabs("", "")), Request(), En);
+        Assert.Empty(plain.Problems);
+        Assert.Contains("id=\"region-tabs-content\" data-pems-tabs>", plain.Html);
+        Assert.DoesNotContain("data-show-count", plain.Html);
+        Assert.DoesNotContain("data-hide-count", plain.Html);
+
+        var typed = await _renderer.RenderAsync(Page(Tabs(",\"showCount\":true", ",\"variant\":\"minimal\",\"showCount\":false")), Request(), En);
+        Assert.Empty(typed.Problems);
+        Assert.Contains("id=\"region-tabs-content\" data-pems-tabs data-pems-variant=\"minimal\">", typed.Html);
+        Assert.Matches("data-tab-key=\"files\"[^>]* data-show-count=\"1\"", typed.Html);
+        Assert.DoesNotMatch("data-tab-key=\"revs\"[^>]* data-show-count", typed.Html);
+
+        var screenName = await _renderer.RenderAsync(Page(Tabs(",\"variant\":\"Eng Doc Details\"", "")), Request(), En);
+        Assert.DoesNotContain("data-pems-variant", screenName.Html);
+
+        // SCRUM-1024: the base variant default is the baseline group; a tab written before the rename (type) keeps its look
+        var baseVariant = await _renderer.RenderAsync(Page(Tabs(",\"variant\":\"default\"", "")), Request(), En);
+        Assert.Contains("id=\"region-tabs-content\" data-pems-tabs>", baseVariant.Html);
+        var legacy = await _renderer.RenderAsync(Page(Tabs(",\"type\":\"minimal\"", "")), Request(), En);
+        Assert.Contains("id=\"region-tabs-content\" data-pems-tabs data-pems-variant=\"minimal\">", legacy.Html);
+    }
+
+    private sealed class OneDefinition(PublishedDefinition? d) : IDefinitionStore
+    {
+        public Task<PublishedDefinition?> GetPublishedAsync(string kind, string key, string appKey = "core", CancellationToken ct = default)
+            => Task.FromResult(kind == "page" && d is not null && key == d.Key ? d : null);
+    }
+
+    private sealed class Allow(bool yes) : IDefinitionAccess
+    {
+        public Task<bool> CanOpenAsync(string? permission, IReadOnlyCollection<string> roles, CancellationToken ct = default) => Task.FromResult(yes);
+    }
+
+    private PageHostController Host(bool allowed, string? permissionInPayload = null)
+    {
+        var payload = "{\"layout\":\"list-page\"," + (permissionInPayload is null ? "" : "\"permission\":\"" + permissionInPayload + "\",") + "\"regions\":{\"content\":[" + Alert("a", "Shown", "نمایش") + "]}}";
+        var definition = new PublishedDefinition("page", "demo", "core", 1, payload, "h", "{\"fa\":\"فهرست\",\"en\":\"List\"}");
+        var pipeline = new DefinitionPipeline(new OneDefinition(definition), new Allow(allowed), []);
+        var controller = new PageHostController(pipeline, _renderer, new FakeCurrentUserService { UserName = "hamid" }, Microsoft.Extensions.Logging.Abstractions.NullLogger<PageHostController>.Instance)
+        {
+            ControllerContext = new Microsoft.AspNetCore.Mvc.ControllerContext { HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext { User = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity([new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.Name, "hamid")], "test")) } }
+        };
+        return controller;
+    }
+
+    [Fact]
+    public async Task The_host_serves_a_page_definition_at_its_key_and_answers_404_and_403_from_the_pipeline()
+    {
+        var ok = Assert.IsType<Microsoft.AspNetCore.Mvc.ViewResult>(await Host(allowed: true).Index("demo", CancellationToken.None));
+        var model = Assert.IsType<RenderedPage>(ok.Model);
+        Assert.Contains("lp-page", model.Html);
+        Assert.Equal("Index", ok.ViewName);
+
+        Assert.IsType<Microsoft.AspNetCore.Mvc.NotFoundResult>(await Host(true).Index("other-page", CancellationToken.None));
+        Assert.IsType<Microsoft.AspNetCore.Mvc.NotFoundResult>(await Host(true).Index("../secret", CancellationToken.None));   // a key has a fixed shape
+        Assert.IsType<Microsoft.AspNetCore.Mvc.ForbidResult>(await Host(allowed: false, permissionInPayload: "Equipment.View").Index("demo", CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task An_anonymous_visitor_is_challenged_unless_the_page_is_public()
+    {
+        var anonymous = Host(allowed: true);
+        anonymous.ControllerContext = new Microsoft.AspNetCore.Mvc.ControllerContext { HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext() };
+        Assert.IsType<Microsoft.AspNetCore.Mvc.ChallengeResult>(await anonymous.Index("demo", CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task An_instance_without_a_variant_renders_as_before_and_a_variant_only_adds_data_pems_variant_on_its_root()   // SCRUM-936, SCRUM-1024
+    {
+        var plain = await _renderer.RenderAsync(Page("{\"content\":[" + Alert("a", "Hello", "x") + "]}"), Request(), En);
+        var moded = await _renderer.RenderAsync(Page("{\"content\":[" + Alert("a", "Hello", "x", extra: ",\"variant\":\"outline\"") + "]}"), Request(), En);
+        var baseVariant = await _renderer.RenderAsync(Page("{\"content\":[" + Alert("a", "Hello", "x", extra: ",\"variant\":\"default\"") + "]}"), Request(), En);
+        var legacy = await _renderer.RenderAsync(Page("{\"content\":[" + Alert("a", "Hello", "x", extra: ",\"type\":\"outline\"") + "]}"), Request(), En);
+        Assert.Empty(plain.Problems);
+        Assert.Empty(moded.Problems);
+        Assert.Empty(baseVariant.Problems);
+        Assert.Empty(legacy.Problems);
+        Assert.DoesNotContain("data-pems-variant", plain.Html);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(moded.Html, "data-pems-variant=\"outline\""));
+        Assert.Equal(plain.Html, moded.Html.Replace(" data-pems-variant=\"outline\"", ""));
+        Assert.Equal(plain.Html, baseVariant.Html);   // the base variant is the baseline, byte for byte
+        Assert.Equal(moded.Html, legacy.Html);   // a definition written before the rename keeps its look
+    }
+}

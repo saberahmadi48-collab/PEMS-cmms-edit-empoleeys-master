@@ -1,65 +1,117 @@
 ﻿@model PEMS.Web.Models.Account.LoginViewModel
 @using Microsoft.Extensions.Localization
 @using PEMS.Web.Resources
+@using System.Globalization
 @inject IStringLocalizer<SharedResource> Localizer
 @{
-    ViewData["Title"] = "Login";
+    ViewData["Title"] = Localizer["Login_Title"];
+    ViewData["AuthPage"] = "login";
     Layout = "_AuthLayout";
+    var isRtl = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "fa";
+    var loginUrl = Url.Action("Login", "Account", new { returnUrl = Model.ReturnUrl });
+    var persianLoginUrl = Url.Action("SetCulture", "Culture", new { culture = "fa", returnUrl = loginUrl });
+    var englishLoginUrl = Url.Action("SetCulture", "Culture", new { culture = "en", returnUrl = loginUrl });
 }
 
-<h2>Welcome back</h2>
-<p class="subtitle">Sign in to access the Engineering Command Center</p>
-
-<div asp-validation-summary="All" class="alert alert-danger py-2 px-3 small" style="@(ViewData.ModelState.IsValid ? "display:none;" : "")"></div>
-
-<form asp-controller="Account" asp-action="Login" method="post">
-    <input type="hidden" asp-for="ReturnUrl" />
-
-    <div class="mb-3">
-        <label asp-for="UserName" class="form-label">@Localizer["Username"]</label>
-        <input asp-for="UserName" class="form-control" placeholder="e.g. admin" autofocus />
-        <span asp-validation-for="UserName" class="text-danger small"></span>
+<div class="auth-card-content">
+    <div class="login-squircle-badge">
+        <img src="~/images/pems-icon-512.png" alt="PEMS" class="login-squircle-img" />
     </div>
 
-    <div class="mb-2">
-        <label asp-for="Password" class="form-label">@Localizer["Password"]</label>
-        <input asp-for="Password" class="form-control" placeholder="••••••••" />
-        <span asp-validation-for="Password" class="text-danger small"></span>
-    </div>
+    <h2 class="login-card-title">@Localizer["Login_Welcome"]</h2>
+    <p class="login-card-subtitle">@Localizer["Login_Subtitle"]</p>
 
-    <div class="form-check mb-3 mt-2">
-        <input asp-for="RememberMe" class="form-check-input" />
-        <label asp-for="RememberMe" class="form-check-label small">Remember Me</label>
-    </div>
+    <div asp-validation-summary="All" class="alert alert-danger py-2 px-3 small @(ViewData.ModelState.IsValid ? "d-none" : "")"></div>
 
-    <button type="submit" class="btn btn-pems" id="loginSubmitBtn">
-        <span id="loginSubmitLabel">Sign In</span>
-    </button>
+    <form asp-controller="Account" asp-action="Login" method="post" id="accountLoginForm">
+        <input type="hidden" asp-for="ReturnUrl" />
 
-    <div class="auth-links">
-        <a asp-action="ForgotPassword">Forgot Password?</a>
-        <span class="text-muted">PEMS v1.0</span>
-    </div>
-</form>
+        <div class="auth-field-wrapper mb-3">
+            <input asp-for="UserName" class="form-control auth-input-styled" placeholder="@Localizer["Login_UserNamePlaceholder"]" autofocus />
+            <i class="bi bi-person auth-field-icon"></i>
+            <span asp-validation-for="UserName" class="text-danger small d-block mt-1"></span>
+        </div>
+
+        <div class="auth-field-wrapper mb-3">
+            <input asp-for="Password" id="passwordInput" type="password" class="form-control auth-input-styled" placeholder="@Localizer["Login_PasswordPlaceholder"]" />
+            <i class="bi bi-lock auth-field-icon"></i>
+            <button type="button" class="auth-eye-btn" id="togglePasswordBtn" aria-label="Toggle password visibility">
+                <i class="bi bi-eye" id="togglePasswordIcon"></i>
+            </button>
+            <span asp-validation-for="Password" class="text-danger small d-block mt-1"></span>
+        </div>
+
+        <div class="auth-options-row mb-4">
+            <div class="auth-remember-wrap">
+                <input type="checkbox" asp-for="RememberMe" id="rememberMeCheck" class="auth-custom-check" />
+                <label for="rememberMeCheck" class="auth-check-label">@Localizer["Login_RememberMe"]</label>
+            </div>
+            <a asp-action="ForgotPassword" class="auth-forgot-link">@Localizer["Login_ForgotPassword"]</a>
+        </div>
+
+        <button type="submit" class="btn btn-pems-submit" id="loginSubmitBtn">
+            <span id="loginSubmitLabel" data-signing-in="@Localizer["Login_SigningIn"]">
+                <span>@Localizer["Login_SignIn"]</span>
+                <i class="bi @(isRtl ? "bi-box-arrow-in-left" : "bi-box-arrow-in-right") auth-submit-arrow"></i>
+            </span>
+        </button>
+
+        <div class="auth-lang-row mt-4">
+            <span class="auth-lang-label">
+                <i class="bi bi-globe me-1"></i> Language / زبان
+            </span>
+            <div class="auth-lang-pills">
+                <a href="@persianLoginUrl" class="lang-pill @(isRtl ? "active" : "")" aria-label="@Localizer["Auth_SwitchToPersian"]">FA</a>
+                <a href="@englishLoginUrl" class="lang-pill @(!isRtl ? "active" : "")" aria-label="@Localizer["Auth_SwitchToEnglish"]">EN</a>
+            </div>
+        </div>
+
+        <div class="auth-trust-row mt-4">
+            <div class="trust-item">
+                <i class="bi bi-shield-check trust-icon"></i>
+                <div class="trust-labels">
+                    <span class="trust-title">@Localizer["Auth_SSLBadge"]</span>
+                    <span class="trust-sub">@Localizer["Auth_SSLBadgeEn"]</span>
+                </div>
+            </div>
+            <div class="trust-sep"></div>
+            <div class="trust-item">
+                <i class="bi bi-headset trust-icon"></i>
+                <div class="trust-labels">
+                    <span class="trust-title">@Localizer["Auth_SupportBadge"]</span>
+                    <span class="trust-sub">@Localizer["Auth_SupportBadgeEn"]</span>
+                </div>
+            </div>
+        </div>
+
+        <div class="auth-recovery-row mt-3 text-center">
+            <a asp-controller="AccountRecovery" asp-action="Index" class="recovery-text-link">@Localizer["Use a recovery code"]</a>
+        </div>
+    </form>
+</div>
 
 @section Scripts {
     <partial name="_ValidationScriptsPartial" />
+    <pems-script-templates set="account-login"></pems-script-templates>
+    <script src="~/js/views/account-login.js" asp-append-version="true"></script>
     <script>
-        // طبق «PEMS Premium Three-Theme UI/UX Redesign» (بند ۲۳/۲۸): نمونه‌ی محدود و کم‌ریسک
-        // از سیستم Loading تازه - فقط روی همین فرم، بدون دست‌زدن به رفتار Submit یا اعتبارسنجی
-        // موجود (طبق بند ۹ (touch/loading-buttons) اسکیل ui-ux-pro-max: دکمه باید حین کار
-        // async غیرفعال شود و بازخورد بدهد).
         (function () {
-            var form = document.querySelector('form[action*="Login"], form');
-            var btn = document.getElementById('loginSubmitBtn');
-            var label = document.getElementById('loginSubmitLabel');
-            if (!form || !btn || !label) return;
-            form.addEventListener('submit', function () {
-                if (!form.checkValidity || form.checkValidity()) {
-                    btn.disabled = true;
-                    label.innerHTML = '<span class="pems-inline-progress" style="color:#fff"><span class="pems-dot"></span><span class="pems-dot"></span><span class="pems-dot"></span></span> Signing in…';
-                }
-            });
+            var toggleBtn = document.getElementById('togglePasswordBtn');
+            var pwdInput = document.getElementById('passwordInput');
+            var eyeIcon = document.getElementById('togglePasswordIcon');
+            if (toggleBtn && pwdInput && eyeIcon) {
+                toggleBtn.addEventListener('click', function () {
+                    if (pwdInput.type === 'password') {
+                        pwdInput.type = 'text';
+                        eyeIcon.classList.remove('bi-eye');
+                        eyeIcon.classList.add('bi-eye-slash');
+                    } else {
+                        pwdInput.type = 'password';
+                        eyeIcon.classList.remove('bi-eye-slash');
+                        eyeIcon.classList.add('bi-eye');
+                    }
+                });
+            }
         })();
     </script>
 }

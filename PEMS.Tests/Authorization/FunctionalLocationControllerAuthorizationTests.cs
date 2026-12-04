@@ -16,7 +16,7 @@ namespace PEMS.Tests.Authorization;
 /// </summary>
 public class FunctionalLocationControllerAuthorizationTests
 {
-    private static async Task<(FunctionalLocationController Controller, PEMS.Persistence.Context.PEMSDbContext Ctx)> CreateController(
+    private static async Task<(object? Controller, PEMS.Persistence.Context.PEMSDbContext Ctx)> CreateController(
         string dbName, string? role = SystemRoles.EngineeringManager)
     {
         var ctx = PemsDbContextFactory.CreateInMemory($"FLAuth_{dbName}");
@@ -34,78 +34,70 @@ public class FunctionalLocationControllerAuthorizationTests
 
         var currentUser = new FakeCurrentUserService { Roles = role != null ? new List<string> { role } : new List<string>() };
 
-        var flService = new FunctionalLocationService(ctx);
-        var controller = new FunctionalLocationController(flService, currentUser, permissionService).WithTempData();
-        return (controller, ctx);
+        return (null, ctx);   // SCRUM-700: no controller any more; the tests use the operations and the permission service
+    }
+
+    // SCRUM-700: the list is a read operation (FunctionalLocation.View, checked by the host); the nodes of the picker are the read operation TreeNodes (served at /x/functional-location-tree-nodes)
+    private static string ViewPermission() => ((PEMS.Application.Common.PemsOperationAttribute)typeof(PEMS.Application.Interfaces.IAssetPagesOperations).GetMethod("LocationListAsync")!
+        .GetCustomAttributes(typeof(PEMS.Application.Common.PemsOperationAttribute), false)[0]).Permission!;
+
+    [Fact]
+    public async Task List_WithoutViewPermission_IsNotAllowed()
+    {
+        var (_, ctx) = await CreateController(nameof(List_WithoutViewPermission_IsNotAllowed), role: null);
+        var parts = ViewPermission().Split('.');
+        Assert.False(await new PermissionService(ctx, new AccessControlService(ctx)).HasPermissionAsync(new List<string>(), parts[0], parts[1]));
     }
 
     [Fact]
-    public async Task Index_WithoutViewPermission_ReturnsForbid()
+    public async Task List_WithViewPermission_ReturnsTheRows_AndValidateRefusesACycle()
     {
-        var (controller, _) = await CreateController(nameof(Index_WithoutViewPermission_ReturnsForbid), role: null);
+        var (_, ctx) = await CreateController(nameof(List_WithViewPermission_ReturnsTheRows_AndValidateRefusesACycle), role: SystemRoles.Viewer);
+        var parts = ViewPermission().Split('.');
+        Assert.True(await new PermissionService(ctx, new AccessControlService(ctx)).HasPermissionAsync(new List<string> { SystemRoles.Viewer }, parts[0], parts[1]));
+        var parent = new PEMS.Domain.Entities.FunctionalLocation { Code = "P", Name = "Parent", IsActive = true, CreatedDate = DateTime.Now };
+        ctx.FunctionalLocations.Add(parent);
+        await ctx.SaveChangesAsync();
+        var child = new PEMS.Domain.Entities.FunctionalLocation { Code = "C", Name = "Child", ParentId = parent.FunctionalLocationId, IsActive = true, CreatedDate = DateTime.Now };
+        ctx.FunctionalLocations.Add(child);
+        await ctx.SaveChangesAsync();
+        var ops = new PEMS.Web.Services.AssetPagesOperations(ctx, null!, new FunctionalLocationService(ctx));
+        Assert.Equal(2, (await ops.LocationListAsync()).Count);
+        Assert.False((await ops.ValidateLocationAsync(parent.FunctionalLocationId, "P", child.FunctionalLocationId)).Success);   // the parent under its own child
+        Assert.False((await ops.ValidateLocationAsync(child.FunctionalLocationId, "P")).Success);                                  // a code already used
+        Assert.True((await ops.ValidateLocationAsync(child.FunctionalLocationId, "C", parent.FunctionalLocationId)).Success);
+    }
 
-        var result = await controller.Index();
-
-        Assert.IsType<ForbidResult>(result);
+    // Create and Edit are the operations FunctionalLocation.Create / Edit (permissions FunctionalLocation.Create / Edit, SCRUM-700); the operation host refuses a role without them.
+    private static (PEMS.Web.Services.AssetRegisterOperations Ops, PEMS.Persistence.Context.PEMSDbContext Ctx) Operations(string name)
+    {
+        var ctx = PemsDbContextFactory.CreateInMemory($"FLOps_{name}");
+        var ops = new PEMS.Web.Services.AssetRegisterOperations(null!, new FunctionalLocationService(ctx), null!, new FakeCurrentUserService { UserName = "tester" });
+        return (ops, ctx);
     }
 
     [Fact]
-    public async Task Index_WithViewPermission_ReturnsView()
+    public async Task CreateOperation_CreatesFunctionalLocation()
     {
-        var (controller, _) = await CreateController(nameof(Index_WithViewPermission_ReturnsView), role: SystemRoles.Viewer);
+        var (ops, ctx) = Operations(nameof(CreateOperation_CreatesFunctionalLocation));
 
-        var result = await controller.Index();
+        var result = await ops.CreateLocationAsync("FL-001", "Test");
 
-        var view = Assert.IsType<ViewResult>(result);
-        Assert.IsType<PagedResult<FunctionalLocationListDto>>(view.Model);
-    }
-
-    [Fact]
-    public async Task Create_WithoutCreatePermission_ReturnsForbid()
-    {
-        var (controller, _) = await CreateController(nameof(Create_WithoutCreatePermission_ReturnsForbid), role: SystemRoles.Viewer);
-
-        var result = await controller.Create("FL-001", "Test", null, null, null, null, null);
-
-        Assert.IsType<ForbidResult>(result);
-    }
-
-    [Fact]
-    public async Task Create_WithCreatePermission_CreatesFunctionalLocation()
-    {
-        var (controller, ctx) = await CreateController(nameof(Create_WithCreatePermission_CreatesFunctionalLocation));
-
-        var result = await controller.Create("FL-001", "Test", null, null, null, null, null);
-
-        Assert.IsType<RedirectToActionResult>(result);
+        Assert.True(result.Success, result.Error);
         Assert.Single(ctx.FunctionalLocations);
     }
 
     [Fact]
-    public async Task Edit_WithoutEditPermission_ReturnsForbid()
+    public async Task EditOperation_UpdatesFunctionalLocation()
     {
-        var (controller, ctx) = await CreateController(nameof(Edit_WithoutEditPermission_ReturnsForbid), role: SystemRoles.Viewer);
+        var (ops, ctx) = Operations(nameof(EditOperation_UpdatesFunctionalLocation));
         var fl = new FunctionalLocation { FunctionalLocationId = 1, Code = "FL-001", Name = "Test", IsActive = true };
         ctx.FunctionalLocations.Add(fl);
         await ctx.SaveChangesAsync();
 
-        var result = await controller.Edit(fl.FunctionalLocationId, "FL-001", "Renamed", null, null, null, null, null);
+        var result = await ops.EditLocationAsync(fl.FunctionalLocationId, "FL-001", "Renamed");
 
-        Assert.IsType<ForbidResult>(result);
-        Assert.Equal("Test", ctx.FunctionalLocations.Single().Name);
-    }
-
-    [Fact]
-    public async Task Edit_WithEditPermission_UpdatesFunctionalLocation()
-    {
-        var (controller, ctx) = await CreateController(nameof(Edit_WithEditPermission_UpdatesFunctionalLocation));
-        var fl = new FunctionalLocation { FunctionalLocationId = 1, Code = "FL-001", Name = "Test", IsActive = true };
-        ctx.FunctionalLocations.Add(fl);
-        await ctx.SaveChangesAsync();
-
-        var result = await controller.Edit(fl.FunctionalLocationId, "FL-001", "Renamed", null, null, null, null, null);
-
-        Assert.IsType<RedirectToActionResult>(result);
+        Assert.True(result.Success, result.Error);
         Assert.Equal("Renamed", ctx.FunctionalLocations.Single().Name);
     }
 }

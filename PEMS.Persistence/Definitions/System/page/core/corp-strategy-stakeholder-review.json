@@ -1,0 +1,145 @@
+{
+  "kind": "page",
+  "key": "corp-strategy-stakeholder-review",
+  "appKey": "core",
+  "version": 1,
+  "title": {
+    "fa": "پایش ذی‌نفع",
+    "en": "Stakeholder review"
+  },
+  "description": {
+    "fa": "فهرست پایش ذی‌نفع (تعریف صفحه)",
+    "en": "Stakeholder review list (page definition)"
+  },
+  "payload": {
+    "layout": "list-page",
+    "route": "corp-strategy-stakeholder-review",
+    "template": "entity-list",
+    "regions": {
+      "toolbar": [
+        {
+          "id": "export",
+          "component": "action-button",
+          "options": {
+            "action": "corp-strategy-stakeholder-review-export",
+            "label": {
+              "fa": "خروجی اکسل",
+              "en": "Excel export"
+            },
+            "tone": "neutral",
+            "icon": "bi-download"
+          }
+        }
+      ]
+    },
+    "args": {
+      "id": "corp-strategy-stakeholder-review",
+      "url": "/d/corp-strategy-stakeholder-review-grid",
+      "idField": "id",
+      "viewsKey": "corp-strategy-stakeholder-review",
+      "columns": [
+        {
+          "key": "stakeholderName",
+          "header": {
+            "fa": "ذی‌نفع",
+            "en": "Stakeholder"
+          },
+          "width": 160
+        },
+        {
+          "key": "reviewYear",
+          "header": {
+            "fa": "سال",
+            "en": "Year"
+          },
+          "width": 160,
+          "type": "number"
+        },
+        {
+          "key": "half",
+          "header": {
+            "fa": "نیمسال",
+            "en": "Half"
+          },
+          "width": 160,
+          "type": "number"
+        },
+        {
+          "key": "satisfaction",
+          "header": {
+            "fa": "رضایت",
+            "en": "Satisfaction"
+          },
+          "width": 160,
+          "type": "number"
+        },
+        {
+          "key": "trendName",
+          "header": {
+            "fa": "روند",
+            "en": "Trend"
+          },
+          "width": 160
+        },
+        {
+          "key": "isActive",
+          "header": {
+            "fa": "فعال",
+            "en": "Active"
+          },
+          "width": 90,
+          "type": "bool"
+        },
+        {
+          "key": "_actions",
+          "header": {
+            "fa": "عملیات",
+            "en": "Actions"
+          },
+          "type": "actions",
+          "width": 260,
+          "sortable": false,
+          "filterable": false,
+          "actions": [
+            {
+              "key": "open",
+              "label": {
+                "fa": "باز کردن",
+                "en": "Open"
+              },
+              "url": "/p/corp-strategy-stakeholder-review-details?id={id}",
+              "method": "get"
+            },
+            {
+              "key": "edit",
+              "label": {
+                "fa": "ویرایش",
+                "en": "Edit"
+              },
+              "url": "/f/corp-strategy-stakeholder-review-edit/{id}",
+              "method": "get"
+            },
+            {
+              "key": "toggle",
+              "label": {
+                "fa": "فعال / غیرفعال",
+                "en": "Activate / deactivate"
+              },
+              "url": "/a/corp-strategy-stakeholder-review-toggle",
+              "method": "post",
+              "confirm": {
+                "fa": "وضعیت تغییر کند؟",
+                "en": "Change the status?"
+              }
+            }
+          ]
+        }
+      ],
+      "newUrl": "/f/corp-strategy-stakeholder-review-create",
+      "newLabel": {
+        "fa": "پایش ذی‌نفع جدید",
+        "en": "New stakeholder review"
+      }
+    }
+  }
+}

@@ -1,0 +1,151 @@
+{
+  "kind": "page",
+  "key": "corp-strategy-factor",
+  "appKey": "core",
+  "version": 1,
+  "title": {
+    "fa": "عامل SWOT",
+    "en": "SWOT factor"
+  },
+  "description": {
+    "fa": "فهرست عامل SWOT (تعریف صفحه)",
+    "en": "SWOT factor list (page definition)"
+  },
+  "payload": {
+    "layout": "list-page",
+    "route": "corp-strategy-factor",
+    "template": "entity-list",
+    "args": {
+      "id": "corp-strategy-factor",
+      "url": "/d/corp-strategy-factor-grid",
+      "idField": "id",
+      "viewsKey": "corp-strategy-factor",
+      "columns": [
+        {
+          "key": "code",
+          "header": {
+            "fa": "کد",
+            "en": "Code"
+          },
+          "width": 160
+        },
+        {
+          "key": "swotTypeName",
+          "header": {
+            "fa": "نوع",
+            "en": "Type"
+          },
+          "width": 160
+        },
+        {
+          "key": "sideName",
+          "header": {
+            "fa": "سمت (داخلی یا خارجی)",
+            "en": "Side (internal or external)"
+          },
+          "width": 160
+        },
+        {
+          "key": "perspectiveName",
+          "header": {
+            "fa": "منظر",
+            "en": "Perspective"
+          },
+          "width": 160
+        },
+        {
+          "key": "title",
+          "header": {
+            "fa": "عنوان (انگلیسی)",
+            "en": "Title (English)"
+          },
+          "width": 160
+        },
+        {
+          "key": "titleFa",
+          "header": {
+            "fa": "عنوان (فارسی)",
+            "en": "Title (Persian)"
+          },
+          "width": 160
+        },
+        {
+          "key": "confirmations",
+          "header": {
+            "fa": "تعداد تأیید (تأییدشده)",
+            "en": "Confirmations (confirmed)"
+          },
+          "width": 160,
+          "type": "number"
+        },
+        {
+          "key": "rating",
+          "header": {
+            "fa": "رتبه‌ی تأییدشده (۱ تا ۴)",
+            "en": "Confirmed rating (1-4)"
+          },
+          "width": 160,
+          "type": "number"
+        },
+        {
+          "key": "isActive",
+          "header": {
+            "fa": "فعال",
+            "en": "Active"
+          },
+          "width": 90,
+          "type": "bool"
+        },
+        {
+          "key": "_actions",
+          "header": {
+            "fa": "عملیات",
+            "en": "Actions"
+          },
+          "type": "actions",
+          "width": 260,
+          "sortable": false,
+          "filterable": false,
+          "actions": [
+            {
+              "key": "open",
+              "label": {
+                "fa": "باز کردن",
+                "en": "Open"
+              },
+              "url": "/p/corp-strategy-factor-details?id={id}",
+              "method": "get"
+            },
+            {
+              "key": "edit",
+              "label": {
+                "fa": "ویرایش",
+                "en": "Edit"
+              },
+              "url": "/f/corp-strategy-factor-edit/{id}",
+              "method": "get"
+            },
+            {
+              "key": "toggle",
+              "label": {
+                "fa": "فعال / غیرفعال",
+                "en": "Activate / deactivate"
+              },
+              "url": "/a/corp-strategy-factor-toggle",
+              "method": "post",
+              "confirm": {
+                "fa": "وضعیت تغییر کند؟",
+                "en": "Change the status?"
+              }
+            }
+          ]
+        }
+      ],
+      "newUrl": "/f/corp-strategy-factor-create",
+      "newLabel": {
+        "fa": "عامل SWOT جدید",
+        "en": "New swot factor"
+      }
+    }
+  }
+}

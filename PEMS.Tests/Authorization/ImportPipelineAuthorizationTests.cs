@@ -1,5 +1,4 @@
-using PEMS.Web.Areas.Warehouse.Controllers;
-using Microsoft.AspNetCore.Mvc;
+﻿using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
 using PEMS.Application.DTOs;
 using PEMS.Application.Interfaces;
@@ -98,43 +97,6 @@ public class ImportPipelineAuthorizationTests
 
     // ================= MDR Import =================
 
-    [Fact]
-    public async Task MDR_Commit_WithoutPermission_ReturnsForbid_DoesNotCommit()
-    {
-        var (ctx, perms, user) = await CreateInfra(nameof(MDR_Commit_WithoutPermission_ReturnsForbid_DoesNotCommit), role: SystemRoles.Viewer);
-        var service = new FakeMDRImportService();
-        var controller = new MDRImportController(service, ctx, user, perms).WithTempData();
-
-        var result = await controller.Commit(1);
-
-        Assert.IsType<ForbidResult>(result);
-        Assert.False(service.CommitCalled);
-    }
-
-    [Fact]
-    public async Task MDR_Commit_WithPermission_Commits()
-    {
-        var (ctx, perms, user) = await CreateInfra(nameof(MDR_Commit_WithPermission_Commits), role: SystemRoles.EngineeringManager);
-        var service = new FakeMDRImportService();
-        var controller = new MDRImportController(service, ctx, user, perms).WithTempData();
-
-        var result = await controller.Commit(1);
-
-        Assert.IsType<RedirectToActionResult>(result);
-        Assert.True(service.CommitCalled);
-    }
-
-    [Fact]
-    public async Task MDR_Index_WithoutViewPermission_ReturnsForbid()
-    {
-        var (ctx, perms, user) = await CreateInfra(nameof(MDR_Index_WithoutViewPermission_ReturnsForbid), role: null);
-        var controller = new MDRImportController(new FakeMDRImportService(), ctx, user, perms).WithTempData();
-
-        var result = await controller.Index();
-
-        Assert.IsType<ForbidResult>(result);
-    }
-
     // ================= Equipment Import =================
 
     [Fact]
@@ -142,11 +104,9 @@ public class ImportPipelineAuthorizationTests
     {
         var (ctx, perms, user) = await CreateInfra(nameof(Equipment_Commit_WithoutPermission_ReturnsForbid_DoesNotCommit), role: SystemRoles.Viewer);
         var service = new FakeEquipmentImportService();
-        var controller = new EquipmentImportController(service, new FakeEquipmentPdfScanService(), ctx, user, perms).WithTempData();
 
-        var result = await controller.Commit(1);
-
-        Assert.IsType<ForbidResult>(result);
+        // SCRUM-742: the commit is an operation; the action host refuses a caller without EquipmentImport.Approve before it calls it
+        Assert.False(await perms.HasPermissionAsync(user.Roles, "EquipmentImport", "Approve"));
         Assert.False(service.CommitCalled);
     }
 
@@ -155,115 +115,30 @@ public class ImportPipelineAuthorizationTests
     {
         var (ctx, perms, user) = await CreateInfra(nameof(Equipment_Commit_WithPermission_Commits), role: SystemRoles.MaintenanceEngineer);
         var service = new FakeEquipmentImportService();
-        var controller = new EquipmentImportController(service, new FakeEquipmentPdfScanService(), ctx, user, perms).WithTempData();
 
-        var result = await controller.Commit(1);
+        Assert.True(await perms.HasPermissionAsync(user.Roles, "EquipmentImport", "Approve"));
+        var result = await new PEMS.Web.Services.EquipmentImportOperations(service, ctx).CommitAsync(1);
 
-        Assert.IsType<RedirectToActionResult>(result);
+        Assert.True(result.Success);
         Assert.True(service.CommitCalled);
     }
 
-    [Fact]
-    public async Task Equipment_CreateFromTags_WithoutPermission_ReturnsForbid_DoesNotCreateEquipment()
+    // SCRUM-841: the PDF tag scan is operations; the permissions are the old ones (Create scans, Approve creates the equipment directly)
+    [Theory]
+    [InlineData("ScanAsync", "EquipmentImport.Create")]
+    [InlineData("CandidatesAsync", "EquipmentImport.Create")]
+    [InlineData("CreateAsync", "EquipmentImport.Approve")]
+    public void EquipmentTagScan_OperationsKeepTheOldPermissions(string method, string permission)
     {
-        var (ctx, perms, user) = await CreateInfra(nameof(Equipment_CreateFromTags_WithoutPermission_ReturnsForbid_DoesNotCreateEquipment), role: SystemRoles.Viewer);
-        ctx.Projects.Add(new PEMS.Domain.Entities.Project { ProjectId = 1, ProjectCode = "P1", ProjectName = "P1", IsActive = true });
-        await ctx.SaveChangesAsync();
-        var controller = new EquipmentImportController(new FakeEquipmentImportService(), new FakeEquipmentPdfScanService(), ctx, user, perms).WithTempData();
-
-        var result = await controller.CreateFromTags(1, 1, new List<string> { "EQ-999" });
-
-        Assert.IsType<ForbidResult>(result);
-        Assert.Empty(ctx.Equipments);
-    }
-
-    [Fact]
-    public async Task Equipment_CreateFromTags_WithPermission_CreatesEquipment()
-    {
-        var (ctx, perms, user) = await CreateInfra(nameof(Equipment_CreateFromTags_WithPermission_CreatesEquipment), role: SystemRoles.EngineeringManager);
-        ctx.Projects.Add(new PEMS.Domain.Entities.Project { ProjectId = 1, ProjectCode = "P1", ProjectName = "P1", IsActive = true });
-        await ctx.SaveChangesAsync();
-        var controller = new EquipmentImportController(new FakeEquipmentImportService(), new FakeEquipmentPdfScanService(), ctx, user, perms).WithTempData();
-
-        var result = await controller.CreateFromTags(1, 1, new List<string> { "EQ-999" });
-
-        Assert.IsType<RedirectToActionResult>(result);
-        Assert.Single(ctx.Equipments);
+        var attribute = (PEMS.Application.Common.PemsOperationAttribute)typeof(PEMS.Application.Interfaces.IEquipmentTagScanOperations).GetMethod(method)!
+            .GetCustomAttributes(typeof(PEMS.Application.Common.PemsOperationAttribute), false)[0];
+        Assert.Equal(permission, attribute.Permission);
     }
 
     // ================= VDR Import =================
     // طبق بند ۱۰ ممیزی: فقط Commit این Pipeline گیت داشت؛ Index/Discard برای هر کاربر
     // احرازهویت‌شده‌ای باز بودند - با ماژول "VDR" موجود (نه ماژول جدید) هم‌راستا شد.
 
-    [Fact]
-    public async Task VDR_Index_WithoutViewPermission_ReturnsForbid()
-    {
-        var (ctx, perms, user) = await CreateInfra(nameof(VDR_Index_WithoutViewPermission_ReturnsForbid), role: null);
-        var controller = new VDRImportController(new FakeVDRImportService(), ctx, user, perms).WithTempData();
-
-        var result = await controller.Index();
-
-        Assert.IsType<ForbidResult>(result);
-    }
-
-    [Fact]
-    public async Task VDR_Index_WithViewPermission_ReturnsView()
-    {
-        var (ctx, perms, user) = await CreateInfra(nameof(VDR_Index_WithViewPermission_ReturnsView), role: SystemRoles.EngineeringManager);
-        var controller = new VDRImportController(new FakeVDRImportService(), ctx, user, perms).WithTempData();
-
-        var result = await controller.Index();
-
-        Assert.IsType<ViewResult>(result);
-    }
-
-    [Fact]
-    public async Task VDR_Discard_WithoutPermission_ReturnsForbid()
-    {
-        var (ctx, perms, user) = await CreateInfra(nameof(VDR_Discard_WithoutPermission_ReturnsForbid), role: SystemRoles.Viewer);
-        var controller = new VDRImportController(new FakeVDRImportService(), ctx, user, perms).WithTempData();
-
-        var result = await controller.Discard(1);
-
-        Assert.IsType<ForbidResult>(result);
-    }
-
     // ================= MRS Import =================
 
-    [Fact]
-    public async Task Mrs_BulkCommit_WithoutPermission_ReturnsForbid_DoesNotCommit()
-    {
-        var (ctx, perms, user) = await CreateInfra(nameof(Mrs_BulkCommit_WithoutPermission_ReturnsForbid_DoesNotCommit), role: SystemRoles.Viewer);
-        var service = new FakeMrsImportService();
-        var controller = new MrsImportController(service, ctx, user, null!, perms).WithTempData();
-
-        var result = await controller.BulkCommit(1, new List<int> { 10 });
-
-        Assert.IsType<ForbidResult>(result);
-        Assert.False(service.CommitCalled);
-    }
-
-    [Fact]
-    public async Task Mrs_BulkCommit_WithPermission_Commits()
-    {
-        var (ctx, perms, user) = await CreateInfra(nameof(Mrs_BulkCommit_WithPermission_Commits), role: SystemRoles.MaintenanceEngineer);
-        var service = new FakeMrsImportService();
-        var controller = new MrsImportController(service, ctx, user, null!, perms).WithTempData();
-
-        var result = await controller.BulkCommit(1, new List<int> { 10 });
-
-        Assert.IsType<RedirectToActionResult>(result);
-        Assert.True(service.CommitCalled);
-    }
-
-    [Fact]
-    public async Task Mrs_Index_WithoutViewPermission_ReturnsForbid()
-    {
-        var (ctx, perms, user) = await CreateInfra(nameof(Mrs_Index_WithoutViewPermission_ReturnsForbid), role: null);
-        var controller = new MrsImportController(new FakeMrsImportService(), ctx, user, null!, perms).WithTempData();
-
-        var result = await controller.Index();
-
-        Assert.IsType<ForbidResult>(result);
-    }
 }

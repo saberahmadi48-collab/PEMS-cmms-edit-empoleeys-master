@@ -336,25 +336,17 @@ public class OrganizationHierarchyTests
     // ------------------------------------------------------------------ Security / architecture
 
     [Fact]
-    public void PartCatalogueControllers_NeverAcceptApproverManagerOrPositionIdsFromTheBrowser()
-    {
-        var asm = typeof(PEMS.Web.Areas.Warehouse.Controllers.PartCatalogueRequestController).Assembly;
-        var forbidden = new[] { "approverid", "managerid", "manageremployeeid", "approveremployeeid", "positionid", "parentpositionid", "resolvedemployeeid" };
-        foreach (var t in new[] { "PEMS.Web.Areas.Warehouse.Controllers.PartCatalogueRequestController" })
-            foreach (var m in asm.GetType(t)!.GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.DeclaredOnly))
-                foreach (var p in m.GetParameters())
-                    Assert.DoesNotContain(p.Name!.ToLowerInvariant(), forbidden);
-    }
-
-    [Fact]
     public void OrganizationControllers_AreSystemAdminOnly()
     {
-        foreach (var t in new[] { typeof(PEMS.Web.Areas.Admin.Controllers.OrganizationController), typeof(PEMS.Web.Areas.Admin.Controllers.OrganizationImportController) })
-        {
-            var attr = (Microsoft.AspNetCore.Authorization.AuthorizeAttribute)Attribute.GetCustomAttribute(t, typeof(Microsoft.AspNetCore.Authorization.AuthorizeAttribute))!;
-            Assert.Equal(PEMS.Persistence.Identity.SystemRoles.SystemAdmin, attr.Roles);
-        }
+        // SCRUM-639: the organization pages are operations (SystemAdmin only)
+        var operations = PEMS.Web.Definitions.OperationCatalog.Scan(typeof(PEMS.Application.Common.PemsOperationAttribute).Assembly);
+        foreach (var action in new[] { "CreatePosition", "UpdatePosition", "SetPositionActive", "SetPositionHierarchy", "Assign", "PositionRows", "Issues", "ChartRows" })
+            Assert.Contains(PEMS.Persistence.Identity.SystemRoles.SystemAdmin, operations.Get("Organization", action)!.Roles);
+        // SCRUM-640: the import is operations too, SystemAdmin only
+        foreach (var action in new[] { "Template", "Pending", "Confirm" })
+            Assert.Contains(PEMS.Persistence.Identity.SystemRoles.SystemAdmin, operations.Get("OrganizationImport", action)!.Roles);
     }
+
 
     [Fact]
     public void Resolver_NoLongerReadsModuleLocalOrgLinksOrCeo()

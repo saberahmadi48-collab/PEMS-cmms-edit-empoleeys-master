@@ -24,13 +24,17 @@ namespace PEMS.Persistence.Services.SearchProviders;
 /// </summary>
 public class LetterSearchProvider : ISearchableEntityProvider
 {
+    private static string T(string fa, string en) => System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "fa" ? fa : en;
+
     private readonly PEMSDbContext _context;
     private readonly IKnowledgeBaseService _knowledgeBaseService;
     private readonly IPermissionService _permissionService;
     private readonly ICurrentUserContext _currentUser;
 
     public string EntityType => "Letter";
-    public string DisplayName => "نامه‌نگاری (Correspondence)";
+    public string DisplayName => T("نامه‌نگاری (Correspondence)", "Correspondence letters");
+    // SCRUM-64 security contract: the rule of the page the results open.
+    public SearchAccessRule Access => SearchAccessRule.AnyUser(rowScope: "confidential letters: Correspondence/Approve, registrar or referral recipient");
 
     public LetterSearchProvider(PEMSDbContext context, IKnowledgeBaseService knowledgeBaseService,
         IPermissionService permissionService, ICurrentUserContext currentUser)
@@ -132,9 +136,9 @@ public class LetterSearchProvider : ISearchableEntityProvider
                 SubLabel = string.Join(" — ", new[]
                 {
                     x.Letter.Subject,
-                    x.Letter.Sender ?? x.Letter.Receiver,
-                    x.Letter.LetterType
+                    x.Letter.Sender ?? x.Letter.Receiver
                 }.Where(s => !string.IsNullOrWhiteSpace(s))),
+                SubLabelSuffixKey = x.Letter.LetterType,
                 Url = $"/Letter/Details/{x.Letter.LetterId}",
                 Score = x.Score
             })

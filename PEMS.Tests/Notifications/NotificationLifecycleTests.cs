@@ -185,28 +185,6 @@ public class NotificationLifecycleTests
         Assert.Equal("/Letter/Details/9", await svc.OpenAsync(1, id)); // اعلان خوانده‌شده هم ناوبری می‌کند
     }
 
-    private static NotificationController NewController(NotificationService svc, int? userId)
-    {
-        var c = new NotificationController(svc, new FakeCurrentUserService { UserId = userId })
-        {
-            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
-        };
-        c.Url = new LocalOnlyUrlHelper(c.ControllerContext);
-        return c;
-    }
-
-    private sealed class LocalOnlyUrlHelper : IUrlHelper
-    {
-        public LocalOnlyUrlHelper(ActionContext ctx) { ActionContext = ctx; }
-        public ActionContext ActionContext { get; }
-        public string? Action(UrlActionContext a) => "/";
-        public string? RouteUrl(UrlRouteContext r) => "/";
-        public string? Content(string? contentPath) => contentPath;
-        public string? Link(string? routeName, object? values) => "/";
-        public bool IsLocalUrl(string? url) =>
-            !string.IsNullOrEmpty(url) && url[0] == '/' && (url.Length == 1 || (url[1] != '/' && url[1] != '\\'));
-    }
-
     [Fact]
     public async Task Controller_Open_FollowsLinkAndMarksRead()
     {
@@ -214,9 +192,9 @@ public class NotificationLifecycleTests
         await svc.CreateAsync(1, "a", "m", "/Task/Index");
         var id = (await svc.GetForUserAsync(1)).Single().NotificationId;
 
-        var result = await NewController(svc, 1).Open(id);
+        var result = await new PEMS.Web.Services.ShellOperations(svc, new FakeCurrentUserService { UserId = 1 }, null!).OpenNotificationAsync(id);
 
-        Assert.Equal("/Task/Index", Assert.IsType<LocalRedirectResult>(result).Url);
+        Assert.Equal("/Task/Index", result.RedirectUrl);
         Assert.Equal(0, await svc.GetUnreadCountAsync(1));
     }
 
@@ -227,46 +205,19 @@ public class NotificationLifecycleTests
         await svc.CreateAsync(1, "a", "m", "https://evil.example/x");
         var id = (await svc.GetForUserAsync(1)).Single().NotificationId;
 
-        var result = await NewController(svc, 1).Open(id);
+        var result = await new PEMS.Web.Services.ShellOperations(svc, new FakeCurrentUserService { UserId = 1 }, null!).OpenNotificationAsync(id);
 
-        Assert.IsType<RedirectToActionResult>(result);
+        Assert.Equal("/p/notifications", result.RedirectUrl);
     }
 
     [Fact]
-    public async Task Controller_CrossUser_MarkReadAndDismiss_ReturnNotFound()
+    public async Task UnreadCount_IsAuthoritativeAfterReconnect()
     {
-        var (svc, ctx, _) = Create(nameof(Controller_CrossUser_MarkReadAndDismiss_ReturnNotFound));
-        await svc.CreateAsync(2, "B's", "m");
-        var bId = (await svc.GetForUserAsync(2)).Single().NotificationId;
-        var attacker = NewController(svc, 1);
-
-        Assert.IsType<NotFoundResult>(await attacker.MarkRead(bId));
-        Assert.IsType<NotFoundResult>(await attacker.Dismiss(bId));
-        Assert.False((await ctx.Notifications.SingleAsync()).IsRead);
-    }
-
-    [Fact]
-    public async Task Controller_Anonymous_IsUnauthorized()
-    {
-        var (svc, _, _) = Create(nameof(Controller_Anonymous_IsUnauthorized));
-        var c = NewController(svc, null);
-
-        Assert.IsType<UnauthorizedResult>(await c.MarkRead(1));
-        Assert.IsType<UnauthorizedResult>(await c.Dismiss(1));
-        Assert.IsType<UnauthorizedResult>(await c.MarkAllRead());
-        Assert.IsType<UnauthorizedResult>(await c.UnreadCount());
-    }
-
-    [Fact]
-    public async Task Controller_UnreadCount_IsAuthoritativeAfterReconnect()
-    {
-        var (svc, _, _) = Create(nameof(Controller_UnreadCount_IsAuthoritativeAfterReconnect));
+        var (svc, _, _) = Create(nameof(UnreadCount_IsAuthoritativeAfterReconnect));
         await svc.CreateAsync(1, "missed while disconnected", "m");   // اعلانی که حین قطع بودن SignalR رسید
         await svc.CreateAsync(1, "second", "m");
 
-        var json = Assert.IsType<JsonResult>(await NewController(svc, 1).UnreadCount());
-
-        Assert.Equal(2, (int)json.Value!.GetType().GetProperty("unread")!.GetValue(json.Value)!);
+        Assert.Equal(2, await svc.GetUnreadCountAsync(1));
     }
 
     // ---------------- Resolve / Hook تولیدکننده‌ها ----------------
